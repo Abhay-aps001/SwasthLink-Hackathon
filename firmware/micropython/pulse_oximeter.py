@@ -1,5 +1,6 @@
 
 from max30102 import MAX30102
+from max30102.circular_buffer import CircularBuffer
 import math
 
 class PulseOximeter:
@@ -7,6 +8,12 @@ class PulseOximeter:
     def __init__(self, i2c):
 
         self.sensor = MAX30102(i2c=i2c)
+
+        # The driver's default queue holds only 4 samples (80 ms at 50 Hz). Any slower loop
+        # (an OLED redraw takes ~100 ms) silently drops samples and BPM reads ~2x too high.
+        # 32 = the chip's own FIFO depth (0.64 s), so nothing is lost if we poll at least that often.
+        self.sensor.sense.red = CircularBuffer(32)
+        self.sensor.sense.IR = CircularBuffer(32)
 
         self.sensor.setup_sensor(
             led_mode=2,
@@ -33,6 +40,8 @@ class PulseOximeter:
 
         self.last_bpm = None
         self.last_spo2 = None
+        self.finger = False
+        self.updated = False   # True right after read_values() computed a fresh pair
 
     def calculate_bpm(self, ir_data):
 
@@ -166,13 +175,16 @@ class PulseOximeter:
         ):
 
             self.sample_count = 0
+            self.updated = True
 
             average_ir = (
                 sum(self.ir_buffer) /
                 len(self.ir_buffer)
             )
 
-            if average_ir < self.min_ir_value:
+            self.finger = average_ir >= self.min_ir_value
+
+            if not self.finger:
 
                 self.last_bpm = None
                 self.last_spo2 = None

@@ -12,11 +12,15 @@ class INMP441:
         ws=25,
         sd=33,
         rate=16000,
-        samples=512
+        samples=512,
+        fft=False,
+        settle_ms=1000
     ):
 
+        # fft=True adds dominant_frequency, but it is far too slow for live use on the ESP32.
         self.rate = rate
         self.samples = samples
+        self.fft = fft
 
         self.buffer = array.array('i', [0] * samples)
 
@@ -31,6 +35,11 @@ class INMP441:
             rate=rate,
             ibuf=16384
         )
+
+        # The mic gives junk for the first ~1 s after init: read and throw it away.
+        n = max(1, settle_ms * rate // (samples * 1000))
+        for _ in range(n):
+            self.audio.readinto(self.buffer)
 
     # ---------------------------------
     # SOFTWARE FFT
@@ -161,6 +170,17 @@ class INMP441:
             crossings * self.rate / (self.samples - 1)
         )
 
+        result = {
+            "rms": rms,
+            "peak": peak,
+            "dc": mean,
+            "zcr": zcr,
+            "zcr_per_second": zcr_per_second,
+        }
+
+        if not self.fft:
+            return result
+
         # Hann window before FFT
         windowed_signal = []
 
@@ -179,15 +199,9 @@ class INMP441:
             windowed_signal
         )
 
-        return {
-            "rms": rms,
-            "peak": peak,
-            "dc": mean,
-            "zcr": zcr,
-            "zcr_per_second": zcr_per_second,
-            "dominant_frequency": dominant_frequency,
-            "fft_peak": fft_peak
-        }
+        result["dominant_frequency"] = dominant_frequency
+        result["fft_peak"] = fft_peak
+        return result
 
     def deinit(self):
         self.audio.deinit()

@@ -23,7 +23,7 @@ class OLEDDisplay:
 
         self.oled.fill(0)
 
-        self.oled.text("HEALTH MONITOR", 8, 8)
+        self.oled.text("SwasthLink", 24, 8)
         self.oled.hline(0, 22, 128, 1)
         self.oled.text("Initializing...", 12, 36)
 
@@ -40,7 +40,7 @@ class OLEDDisplay:
 
         self.oled.fill(0)
 
-        self.oled.text("HEALTH MONITOR", 8, 0)
+        self.oled.text("SwasthLink", 24, 0)
         self.oled.hline(0, 13, 128, 1)
 
         if not finger_present:
@@ -72,4 +72,14 @@ class OLEDDisplay:
 
         self.oled.hline(0, 58, 128, 1)
 
+        self.oled.show()
+
+    def show_lines(self, lines, title="SwasthLink"):
+        """Generic prompt screen: title bar + up to 5 lines of 16 chars."""
+        self.last_display = None
+        self.oled.fill(0)
+        self.oled.text(title[:16], max(0, (128 - 8 * len(title[:16])) // 2), 0)
+        self.oled.hline(0, 11, 128, 1)
+        for i, line in enumerate(lines[:5]):
+            self.oled.text(str(line)[:16], 0, 15 + i * 10)
         self.oled.show()
