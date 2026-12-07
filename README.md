@@ -1,47 +1,312 @@
 # SwasthLink
 
-Voice-first vitals and triage kit for ASHA / frontline health workers: handheld SpO2 + pulse + temperature, explainable triage, emergency escalation to the PHC doctor.
-Vishwakarma Awards 2026-27, Stage 2 (VK26-IITI-HT-0235), Health Tech - Emergency Response & Remote Monitoring.
+**A portable vitals and triage kit for ASHA workers.** A small ESP32 kit measures SpO2, pulse, temperature, cough events and location at the patient's doorstep. The ASHA's app turns the readings and danger signs into a clear triage result. Urgent cases reach the PHC doctor at once, and the patient gets a plain-language summary on WhatsApp.
 
-## Verify what works (no hardware)
-```bash
-sh tests/run_all.sh                      # same 20 vectors through Python, JS and C++ triage
-cd server && npm install && cd .. && node tests/smoke_server.js   # escalation chain, idempotent offline retries, auth
+Vishwakarma Awards 2026-27 · Health Tech (Emergency Response & Remote Monitoring) · Application ID **VK26-IITI-HT-0235**
+
+> SwasthLink is a **screening aid, not a diagnostic device**. It helps a health worker decide *how urgently* a patient needs a doctor. It does not diagnose. See [Limits](#roadmap-and-limits).
+
+---
+
+## Contents
+1. [Problem](#the-problem)
+2. [Features](#key-features)
+3. [How it works](#how-it-works)
+4. [Technology stack](#technology-stack)
+5. [Hardware](#hardware)
+6. [Setup and installation](#setup-and-installation)
+7. [Usage](#usage)
+8. [Project structure](#project-structure)
+9. [Testing](#testing)
+10. [Roadmap and limits](#roadmap-and-limits)
+11. [Credits](#credits)
+
+---
+
+## The problem
+
+India's first contact with rural health care is often an **ASHA** (Accredited Social Health Activist): about 10 lakh community health workers, each serving roughly 1,000 people. Doctors are not on that doorstep. Government Rural Health Statistics report a shortfall of about **80% of the specialists needed at rural Community Health Centres**, and many Primary Health Centres serve large areas with one medical officer.
+
+This leads to two failures:
+
+- **Serious cases are spotted late.** Low oxygen, high pulse and fever with breathlessness can look like "just a cold". By the time the patient reaches a facility, a treatable case has become an emergency.
+- **Mild cases travel unnecessarily.** Families lose a day's wages, and crowded PHCs get busier.
+
+**Why triage at the doorstep matters:** an ASHA with a few objective numbers and a simple, explainable rule can decide in minutes whether a patient is *routine*, needs *monitoring*, or is *urgent*. For an urgent case the right people are alerted while the patient is still at home. The ASHA does not have to interpret the numbers herself. The app does that and shows *why*.
+
+---
+
+## Key features
+
+### The kit (ESP32 + MicroPython)
+- **SpO2 and pulse** (MAX30102): discards the first ~5 s, then reports only when 5 readings in a row agree (±5 bpm, ±2 %). Otherwise it asks for a retake instead of guessing.
+- **Body temperature** (DS18B20 waterproof contact probe, used in the armpit): waits until the reading has truly settled (less than 0.1 °C rise over 30 s), capped at 3 minutes.
+- **Cough counting** (INMP441 I2S microphone): measures a 2 s quiet baseline, then counts cough events for 10 s, with hysteresis so one cough is not counted twice.
+- **Location** (NEO-6M GPS): kit fix when there is sky view. Otherwise the app uses the phone's or laptop's location and records which source was used.
+- **OLED prompts** (SH1106 1.3"): "Place finger", "Put probe in the armpit", live values and results, so the ASHA can follow along on the kit itself.
+- **Simple protocol:** one text command in, one JSON line out (`spo2`, `temp`, `cough`, `gps`, `reading`, `stop`). The same JSON goes over USB now and Bluetooth later.
+
+### ASHA app (installable web app / PWA)
+- **Guided 4-step visit:** patient → vitals → danger signs → result.
+- **Kit buttons in the visit:** *Connect kit*, *Measure SpO2*, *Measure temp*, *Cough check*, *Get location*, with live progress. Readings can also be typed by hand.
+- **8 danger-sign pictograms:** breathless, chest pain, fits, unconscious, bleeding in pregnancy, severe headache with blurred vision, severe belly pain, cannot drink or feed.
+- **NEWS2-style triage** (adapted from the UK National Early Warning Score):
+  - **URGENT:** any danger sign, any single severely abnormal vital, or a total score ≥ 5.
+  - **MONITOR:** a total score of 3–4.
+  - **ROUTINE:** a total score of 0–2.
+  - **RETAKE:** a vital is missing or unreliable.
+  - Children are handled conservatively. The result always lists the reasons.
+- **Works offline:** cases are queued on the device and sent when the network returns. Every case has a unique ID, so a retry never creates a duplicate.
+- **English, Hindi and Kannada** interface.
+- **Kit console** (`/kit.html`): all sensors live on one screen with a raw message log, for bench testing and as a stage backup.
+- **WhatsApp visit summary:** sent only with the patient's opt-in. It opens WhatsApp with the summary filled in (date, patient code, vitals, coughs, result in plain words, doctor advice, 108/102). The ASHA checks it and presses send. No patient name is included.
+
+### PHC doctor dashboard
+- **Live case queue** (server-sent events), sorted by urgency, with a "waiting" timer for unacknowledged urgent cases.
+- **Escalation chain for URGENT cases:**
+  - at once: the PHC doctor and the ANM;
+  - after 5 min: the medical officer;
+  - after 10 min: the ASHA is prompted to call 108.
+  - The chain stops as soon as the doctor acknowledges. Alerts never contain the patient's name.
+- **Acknowledge, send advice, arrange ambulance.** The ASHA's app shows the doctor's reply.
+- **Per-patient trends** (SpO2, pulse, temperature), cough count, and a **map link** labelled with its source (kit GPS or phone).
+- **Team management:** the doctor approves the ASHAs at their PHC.
+
+### Patient portal
+- With an activation code from their ASHA, the patient can see their own readings and the doctor's advice, and nothing else.
+
+### Security and privacy
+- **Accounts:** real accounts per role (admin, doctor, ASHA, patient), bcrypt-hashed passwords, JWT sessions, and a 15-minute lockout after 5 wrong passwords.
+- **Data boundaries:** each PHC's data is isolated, and an audit log records sensitive actions.
+- **No patient names are stored**: patients are identified by a code. Doctors never see patient phone numbers.
+- **Consent:** consent is recorded at registration, and WhatsApp is strictly opt-in.
+- **Safe defaults:** the server refuses to start without a `JWT_SECRET`, the old demo API keys are off by default, and incoming case data is validated.
+
+---
+
+## How it works
+
+```
+ ┌───────────── Kit (ESP32) ─────────────┐   USB (Web Serial)    ┌──────── ASHA app (Chrome) ────────┐
+ │ MAX30102 · DS18B20 · INMP441 · NEO-6M │ ───── JSON lines ───▶ │ visit flow · triage · offline queue│
+ │ OLED prompts · command loop           │ ◀──── commands ────── │ Kit console · WhatsApp summary     │
+ └───────────────────────────────────────┘   (BLE next)          └────────────────┬───────────────────┘
+                                                                                  │ HTTPS / JSON API
+                                                    ┌─────────────────────────────▼──────────────────────┐
+                                                    │ Server (Node.js + Express)                         │
+                                                    │ accounts · re-runs triage · escalation timers      │
+                                                    │ live stream (SSE) · audit log · JSON DB / MongoDB  │
+                                                    └───────────────┬───────────────────────┬────────────┘
+                                                                    │                       │
+                                                       PHC doctor dashboard          Patient portal
 ```
 
-## Run the system locally
-```bash
-cd server && npm install && npm start    # http://localhost:8080
-# sign in / register:  http://localhost:8080/login.html   (roles: ASHA, doctor, patient, admin; see docs/accounts.md)
-# demo accounts:       npm run seed   (run before npm start; prints phone + password for each role)
-# old pages still work with demo keys: doctor.html (doctor-demo), worker.html (worker-demo); these keys only work with LEGACY_KEYS=on (off by default)
-# demo escalation fast: ESC_SCALE=0.05 npm start   (5 min -> 15 s)
+The server **re-runs triage** on every case, so a modified client cannot downgrade an urgent case.
+
+---
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Kit firmware | ESP32 DevKit V1, **MicroPython 1.29** (`machine.I2C`, `I2S`, `UART`, `onewire`) |
+| Kit ↔ app link | **Web Serial** over USB (now); **Web Bluetooth** with the same JSON (next) |
+| Front end | Vanilla HTML/CSS/JavaScript, installable **PWA** with a service worker; no build step |
+| Back end | **Node.js 22 + Express**, JWT auth (`jsonwebtoken`), `bcryptjs`, server-sent events |
+| Database | JSON file by default; **MongoDB** adapter included (Atlas planned) |
+| Triage | One rule set in Python, JavaScript and C++, checked against the same test vectors |
+| Tests | Server smoke test (Node), cross-language triage vectors (Python / JS / C++) |
+| Deploy (planned) | Docker + Render (HTTPS), Android app as a Trusted Web Activity |
+
+---
+
+## Hardware
+
+### Parts
+| Part | Role | Notes |
+|---|---|---|
+| ESP32 DevKit V1 | Main board | USB to the laptop (CP210x) |
+| MAX30102 | SpO2 + pulse | I2C address `0x57` |
+| SH1106 1.3" OLED (128×64) | Prompts and results | I2C address `0x3C` |
+| DS18B20 waterproof probe | Body temperature (armpit) | 1-Wire; add a 4.7 kΩ pull-up for the final build |
+| INMP441 | I2S microphone for cough counting | **3.3 V only**; L/R pin tied to GND |
+| NEO-6M (u-blox) | GPS | 9600 baud; a cold fix can take minutes and needs sky view |
+
+### Pin map
+| ESP32 pin | Connects to | Bus |
+|---|---|---|
+| GPIO 21 | SDA: MAX30102 + OLED | I2C, 100 kHz |
+| GPIO 22 | SCL: MAX30102 + OLED | I2C, 100 kHz |
+| GPIO 26 | INMP441 SCK | I2S |
+| GPIO 25 | INMP441 WS | I2S |
+| GPIO 33 | INMP441 SD | I2S |
+| GPIO 16 (RX2) | NEO-6M TX | UART2 |
+| GPIO 17 (TX2) | NEO-6M RX | UART2 |
+| GPIO 4 | DS18B20 DATA (yellow) | 1-Wire |
+| 3V3 | VCC of all modules (GPS may use VIN if 3V3 is crowded) | power |
+| GND | GND of all modules | ground |
+
+### Wiring table
+| Module | VCC | GND | Signal pins |
+|---|---|---|---|
+| MAX30102 | 3V3 | GND | SDA → GPIO21, SCL → GPIO22 |
+| SH1106 OLED | 3V3 | GND | SDA → GPIO21, SCL → GPIO22 |
+| DS18B20 (red / green / yellow) | red → 3V3 | green → GND | yellow → GPIO4 (+ 4.7 kΩ to 3V3) |
+| INMP441 | 3V3 (never 5 V) | GND | SCK → GPIO26, WS → GPIO25, SD → GPIO33, L/R → GND |
+| NEO-6M | 3V3 or VIN | GND | TX → GPIO16, RX → GPIO17 |
+
+**Bench tips:**
+- Always unplug USB before moving wires.
+- I2C errors (`ENODEV`, timeouts) on a breadboard usually mean a strained row or a loose jumper, so check continuity first.
+- A loose GPS wire can cause a reboot loop.
+
+`hardware/pinout.md`, `hardware/BOM.csv` and `firmware/swasthlink_device/` describe the **original Arduino design** (MLX90614 + SIM800L). They are kept for reference. The current kit is the MicroPython one above.
+
+---
+
+## Setup and installation
+
+### 1. Server and web app
+Requirements: **Node.js 22** and Git. Use Chrome or Edge on a laptop (Web Serial needs Chrome/Edge and `localhost` or HTTPS).
+
+```powershell
+git clone https://github.com/Abhay-aps001/Swasthlink-Helios.git
+cd Swasthlink-Helios/server
+npm install
+Copy-Item .env.example .env        # macOS/Linux: cp .env.example .env
 ```
-Optional: `ALERT_WEBHOOK=https://...` posts every escalation alert as JSON (hook to Twilio/WhatsApp/Telegram).
 
-## Quick start (complete app)
+Put a long random secret in `server/.env`. The server will not start without one:
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
-cd server && npm install
-npm run seed          # demo accounts (or npm run seed:demo for rehearsal data)
-npm start             # http://localhost:8080  (add DEMO_MODE=1 only for rehearsal)
 ```
-Screens: `/login.html` (all roles), `/worker.html` (ASHA), `/doctor.html` (PHC doctor), `/admin.html`, `/patient.html`. Tests: `node tests/smoke_server.js`, `sh tests/run_all.sh`. Deploy: `server/Dockerfile` or `render.yaml`. Stage 3 prep: `docs/stage3_checklist.md`, `docs/demo_video_script.md`.
+JWT_SECRET=<paste the value here>
+```
 
-## Accounts and database
-Roles, approvals, patient activation, privacy rules and the build phases are in `docs/accounts.md`. JSON-file database by default; set `MONGODB_URI` for MongoDB.
+Create local accounts and start the server:
+```powershell
+npm run seed:demo     # accounts + clearly labelled DEMO cases (use `npm run seed` for accounts only)
+npm start             # http://localhost:8080/login.html
+```
+Local test accounts are listed in [`docs/accounts.md`](docs/accounts.md). They are for local use only: never seed them on a deployed server.
 
-## Build the device
-1. Wire per `hardware/pinout.md`, BOM in `hardware/BOM.csv`.
-2. Arduino IDE (ESP32 core). Libraries: SparkFun MAX3010x, Adafruit MLX90614, Adafruit SSD1306 + GFX, TinyGPSPlus.
-3. Edit `firmware/swasthlink_device/config.h` (phone numbers, device id), flash `swasthlink_device.ino`.
-4. Print `cad/out/*.stl` (measure your modules first, edit `cad/build_cad.py`).
+Other optional settings (in `.env`): `MONGODB_URI` (use MongoDB instead of the JSON file), `PUBLIC_URL`, `DEMO_MODE=1` (shows demo buttons and a DEMO ribbon), `ESC_SCALE=0.05` (faster escalation for rehearsals), `ALERT_WEBHOOK` (POST each alert as JSON).
 
-## Calculations and validation
-`python docs/battery_budget.py` | `python docs/drop_check.py` | `python analysis/validate_sensors.py data.csv` | `docs/validation_protocol.md`
+### 2. Kit firmware (MicroPython)
+1. Flash **MicroPython 1.29** for ESP32 onto the board (see micropython.org/download/ESP32_GENERIC).
+2. Copy everything in `firmware/micropython/` to the board, keeping the `lib/` folder:
+   - **Thonny:** View → Files, select all files in `firmware/micropython/`, right-click → *Upload to /*.
+   - **mpremote:**
+     ```powershell
+     pip install mpremote
+     cd firmware/micropython
+     mpremote connect COM5 fs cp -r boot.py main.py oled.py pulse_oximeter.py temp_probe.py gps.py inmp441.py test_mic.py lib :
+     mpremote connect COM5 reset
+     ```
+3. On boot the kit waits 3 s (press Ctrl+C in Thonny to get the REPL), then shows **Ready** on the OLED.
+4. Quick check from the laptop, without the web app:
+   ```powershell
+   python tools/kit_serial.py COM5 status gps spo2
+   ```
 
-## Layout
-`triage/` reference logic | `tests/` cross-language vectors + server smoke test | `server/` Express API, doctor dashboard, worker PWA | `firmware/` ESP32 handheld | `cad/` CadQuery -> STEP/STL | `docs/` rules, privacy, validation, limits, renders | `hardware/` BOM, pinout
+**Only one program can use the kit's COM port at a time.** Close Thonny before using `kit_serial.py` or the web app, and use only one browser tab with the kit at a time.
 
-Read `docs/known_limits.md` and `docs/triage_rules.md` before presenting. This is a screening aid, not a diagnostic device.
+---
 
-> Starter code was generated with AI assistance (Claude) and is being adapted, tested and extended by the team on real hardware.
+## Usage
+
+### Kit console (`/kit.html`)
+1. Plug the kit in by USB and open `http://localhost:8080/kit.html` in Chrome.
+2. Press **Connect kit** and choose the CP210x / COM port. The kit restarts and connects in about 4 seconds.
+3. Use **Measure SpO2**, **Measure temp**, **Cough check** and **Get location**. Tiles update live, and the log shows every raw JSON message. **Stop** cancels a measurement.
+
+### ASHA visit
+1. Sign in as an ASHA at `/login.html`. Register a **New patient** (adult/child, sex, village, optional mobile number). Tick consent, and tick the WhatsApp opt-in only if the patient agrees.
+2. **Start a visit** → choose the patient.
+3. **Vitals:** press **Connect kit**, then **Measure SpO2** (finger on the sensor, keep still), **Measure temp** (probe in the armpit, 45 s to 3 min), **Cough check** (quiet for 2 s, then 10 s listening) and **Get location**. Any reading can be typed by hand instead.
+4. **Danger signs:** tap any that apply → **Check**.
+5. **Result:** URGENT / MONITOR / ROUTINE / RETAKE with reasons → **Send**. If offline, the case waits on the device and is sent automatically later.
+6. **Send summary on WhatsApp** (only for opted-in patients) opens WhatsApp Web or the app with the summary filled in. Review it and press send.
+
+### Doctor
+1. Sign in as a doctor. The dashboard shows the live queue, sorted by urgency.
+2. Open a case to see vitals, coughs, reasons, trend and the map link. **Acknowledge** stops escalation. Send **advice** or arrange an **ambulance**. The ASHA sees the reply in her app.
+3. Approve new ASHAs under *Team*.
+
+### Patient
+The patient activates their account with their mobile number and the activation code from their ASHA, then sees their own readings and the doctor's advice.
+
+---
+
+## Project structure
+
+```
+firmware/micropython/      Kit firmware (current): main.py command loop + sensor drivers + lib/
+firmware/swasthlink_device/ Original Arduino firmware (reference; its triage header is used in tests)
+server/
+  server.js                API: accounts, patients, cases, escalation, live stream, stats, audit
+  auth.js, db.js           Passwords/JWT/rate limit; JSON-file and MongoDB storage
+  scripts/seed.js          Local test accounts and demo data
+  public/                  Web app (PWA)
+    worker.html            ASHA app        doctor.html   PHC dashboard
+    kit.html               Kit console     patient.html  Patient portal
+    admin.html, login.html
+    js/core.js             API client, USB kit (Web Serial), Bluetooth, offline queue
+    js/i18n.js             English / Hindi / Kannada
+    triage.js              Triage rules (shared by browser and server)
+triage/triage.py           Reference triage in Python
+tests/                     Server smoke test + cross-language triage vectors
+tools/kit_serial.py        Talk to the kit from the command line
+docs/                      Triage rules, accounts, privacy, known limits, validation protocol
+hardware/, cad/            Original BOM/pinout and 3D-printable enclosure (CadQuery)
+```
+
+---
+
+## Testing
+
+Run both suites before every commit and demo:
+
+```powershell
+cd server; npm test; cd ..     # server smoke test: auth, roles, PHC isolation, idempotent retries, escalation
+sh tests/run_all.sh            # the same 20 triage vectors through Python, JavaScript and C++
+```
+
+The triage suite needs Python 3, Node and g++ (on Windows, run it from Git Bash). Sensor checks on real hardware use `tools/kit_serial.py` (see [Kit firmware](#2-kit-firmware-micropython)). The accuracy plan against a reference pulse oximeter is in [`docs/validation_protocol.md`](docs/validation_protocol.md).
+
+---
+
+## Roadmap and limits
+
+**Next:**
+- Bluetooth link (same JSON).
+- MongoDB Atlas, and HTTPS deployment on Render.
+- Android app (Trusted Web Activity).
+- SOS SMS to saved emergency contacts.
+- Prescriptions and follow-up dates.
+- Nearest suitable facility (oxygen / FRU / paediatrics).
+- Doctor case map.
+- Further hardening: helmet/CSP, encrypted offline queue, password reset, consent and delete-on-request (DPDP Rules 2025).
+
+**Later:** server-sent SMS (needs DLT registration), WhatsApp Business API templates, ABHA/ABDM integration, AI cough analysis, a 4G module.
+
+**Limits (please read):**
+- SwasthLink is a **screening aid**. It does not diagnose, and its triage rules have not been clinically validated or certified. When in doubt, call the doctor or 108.
+- The MAX30102 is a wellness-grade sensor. Motion, cold fingers, ambient light and skin tone affect SpO2. The kit refuses unstable readings, but accuracy must be checked against a certified oximeter ([`docs/validation_protocol.md`](docs/validation_protocol.md)).
+- Armpit temperature reads lower than core temperature and needs time to settle.
+- Cough counting detects loud sound bursts. It does not tell a cough from other noises, and it does not analyse the cough.
+- The GPS needs open sky; indoors the phone's location is used.
+- Hindi and Kannada strings need review by native speakers, ideally ASHAs.
+- See [`docs/known_limits.md`](docs/known_limits.md) and [`docs/triage_rules.md`](docs/triage_rules.md).
+
+Status: a working, secure **prototype / pilot**, not a certified medical device.
+
+---
+
+## Credits
+
+- **Original platform:** server, web app, triage rules, tests, docs, CAD and the first Arduino firmware by **[Ananyakn-tech](https://github.com/Ananyakn-tech)**, in the original SwasthLink repository.
+- **Team SwasthLink:** MicroPython kit firmware, sensor bring-up, USB kit integration, Kit console, WhatsApp summary and security hardening by **[Abhay-aps001](https://github.com/Abhay-aps001)** and the team.
+- Triage scoring adapted from the Royal College of Physicians' **NEWS2**, with conservative rules for children.
+- Parts of the code were written with AI assistance (Claude), then reviewed, tested and extended by the team on real hardware.

@@ -12,3 +12,6 @@ tests/sl_tri.exe
 
 .env
 server/.env
+
+# personal notes for Claude (never commit)
+CLAUDE.md
