@@ -42,7 +42,7 @@ async function createApp(db, env = process.env) {
   const scope = p => (p.role === 'admin' || p.legacy ? {} : p.role === 'doctor' ? { phc_id: p.phc_id } : p.role === 'asha' ? { worker_id: p.id } : { patient_ref: p.patient_ref });
   const canSee = (p, c) => Object.entries(scope(p)).every(([k, v]) => c[k] === v) && (p.role !== 'patient' || !!c.patient_ref);
   const view = (p, c) => (p.role === 'patient' ? { case_id: c.case_id, captured_at: c.captured_at, vitals: c.vitals, symptoms: c.symptoms, level: c.level, triage: c.triage, advice: c.advice, seen_by_doctor: !!c.acked_at } : c);
-  const ptView = (p, pt) => { const o = { patient_ref: pt.id, age_group: pt.age_group, sex: pt.sex, village: pt.village, phc_id: pt.phc_id, created_at: pt.created_at }; if (p.role === 'asha' || p.role === 'admin') { o.phone = pt.phone; o.has_account = !!pt.user_id; } return o; };
+  const ptView = (p, pt) => { const o = { patient_ref: pt.id, age_group: pt.age_group, sex: pt.sex, village: pt.village, phc_id: pt.phc_id, created_at: pt.created_at }; if (p.role === 'asha' || p.role === 'admin') { o.phone = pt.phone; o.has_account = !!pt.user_id; o.whatsapp_opt_in = !!pt.whatsapp_opt_in; } return o; };
   const canPt = async (p, ref) => {
     if (p.role === 'admin' || p.legacy) return true; if (p.role === 'patient') return p.patient_ref === ref;
     const pt = await db.get('patients', ref); if (!pt) return false; return p.role === 'doctor' ? pt.phc_id === p.phc_id : pt.asha_id === p.id;
@@ -144,7 +144,7 @@ async function createApp(db, env = process.env) {
     const ph = b.phone ? A.phone(b.phone) : null; if (b.phone && !ph) return res.status(400).json({ error: 'invalid patient mobile number' });
     let ref; do { ref = 'P-' + Array.from(crypto.randomBytes(5), x => CODE_CHARS[x % CODE_CHARS.length]).join(''); } while (await db.get('patients', ref));
     const code = ph ? String(crypto.randomInt(100000, 1000000)) : null;
-    const pt = await db.insert('patients', { id: ref, asha_id: req.p.id, phc_id: req.p.phc_id, age_group: b.age_group, sex: ['f', 'm', 'o'].includes(b.sex) ? b.sex : null, village: String(b.village || '').slice(0, 60) || null, phone: ph, consent_at: now(), activation_hash: code ? await A.hash(code) : null, activation_expires: code ? Date.now() + 7 * 864e5 : null, created_at: now() });
+    const pt = await db.insert('patients', { id: ref, asha_id: req.p.id, phc_id: req.p.phc_id, age_group: b.age_group, sex: ['f', 'm', 'o'].includes(b.sex) ? b.sex : null, village: String(b.village || '').slice(0, 60) || null, phone: ph, whatsapp_opt_in: !!(ph && b.whatsapp_opt_in === true), consent_at: now(), activation_hash: code ? await A.hash(code) : null, activation_expires: code ? Date.now() + 7 * 864e5 : null, created_at: now() });
     await audit(req.p, 'patient.create', ref); res.status(201).json({ patient: ptView(req.p, pt), activation_code: code });
   }));
   app.post('/api/patients/:ref/activation', need('asha'), wrap(async (req, res) => {
@@ -164,9 +164,22 @@ async function createApp(db, env = process.env) {
   }));
 
   // ---- cases
+  // Keep only known fields with sane ranges; anything else is dropped (null = not measured / unreliable).
+  const num = (x, lo, hi) => (typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi ? x : null);
+  function cleanVitals(v) {
+    v = v && typeof v === 'object' ? v : {};
+    const o = { spo2: num(v.spo2, 50, 100), pulse: num(v.pulse, 20, 250), temp_c: num(v.temp_c, 25, 45) };
+    const ce = num(v.cough_events, 0, 1000); if (ce != null) { o.cough_events = Math.round(ce); o.listen_s = num(v.listen_s, 1, 600); }
+    return o;
+  }
+  function cleanLoc(l) {
+    if (!l || typeof l !== 'object') return null;
+    const lat = num(l.lat, -90, 90), lng = num(l.lng, -180, 180); if (lat == null || lng == null) return null;
+    return { lat, lng, source: ['kit', 'phone', 'manual'].includes(l.source) ? l.source : 'phone' };
+  }
   app.post('/api/cases', need('asha', 'doctor'), wrap(async (req, res) => {
     const p = req.p; if (p.role === 'doctor' && !p.legacy) return res.status(403).json({ error: 'doctors do not submit cases' });
-    const b = req.body || {}, v = b.vitals || {};
+    const b = req.body || {}, v = cleanVitals(b.vitals), loc = cleanLoc(b.location);
     if (!b.case_id || typeof b.case_id !== 'string') return res.status(400).json({ error: 'case_id required' });
     const ex = await db.get('cases', b.case_id); if (ex) return res.json(ex);   // idempotent: offline retries are safe
     let phc = b.phc_id || 'PHC-1', worker = b.worker_id || null;
@@ -175,7 +188,7 @@ async function createApp(db, env = process.env) {
       if (b.patient_ref) { const pt = await db.get('patients', b.patient_ref); if (!pt || pt.asha_id !== p.id) return res.status(400).json({ error: 'unknown patient code' }); }
     }
     const t = triage({ spo2: v.spo2, pulse: v.pulse, temp_c: v.temp_c, danger_signs: b.symptoms || [], age_group: b.age_group || 'adult' });
-    const c = await db.insert('cases', { id: b.case_id, case_id: b.case_id, patient_ref: b.patient_ref || null, worker_id: worker, phc_id: phc, vitals: v, symptoms: b.symptoms || [], age_group: b.age_group || 'adult', location: b.location || null, captured_at: b.captured_at || now(), received_at: now(), triage: t, level: t.level, acked_at: null, acked_by: null, advice: null, ambulance: null, escalation_stage: null, prompt_108: false });
+    const c = await db.insert('cases', { id: b.case_id, case_id: b.case_id, patient_ref: b.patient_ref || null, worker_id: worker, phc_id: phc, vitals: v, symptoms: b.symptoms || [], age_group: b.age_group || 'adult', location: loc, captured_at: b.captured_at || now(), received_at: now(), triage: t, level: t.level, acked_at: null, acked_by: null, advice: null, ambulance: null, escalation_stage: null, prompt_108: false });
     emit('case', c); if (c.level === 'URGENT') startEscalation(c); res.status(201).json(c);
   }));
   app.get('/api/cases', need(), wrap(async (req, res) => {

@@ -10,7 +10,7 @@
 <script src="js/i18n.js"></script><script src="js/core.js"></script><script src="triage.js"></script>
 <script>
 const $=id=>document.getElementById(id),t=SL.t,esc=SL.esc,user=SL.guard(['asha']);
-const S={tab:'home',patients:[],cases:[],queue:[],health:{},ble:{state:'idle',name:''},vit:null,filter:'all',stale:false};
+const S={tab:'home',patients:[],cases:[],queue:[],health:{},ble:{state:'idle',name:''},vit:null,filter:'all',stale:false,kitBusy:null,kitMsg:''};
 let V=null,poll=null;
 const lvLabel=l=>t(l),sym=k=>SL.danger(k);
 /* ---------- data ---------- */
@@ -26,7 +26,7 @@ function tabs(){const T=[['home','home',t('home')],['patients','users',t('patien
  $('tabs').innerHTML=T.map(([k,i,l])=>k==='visit'?`<button class="go" data-k="visit"><span>${SL.icon(i,24)}</span>${l}</button>`:`<button data-k="${k}" class="${S.tab===k?'on':''}">${SL.icon(i,22)}${l}</button>`).join('');
  $('tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>b.dataset.k==='visit'?openVisit():(S.tab=b.dataset.k,render()))}
 function render(){net();tabs();const f={home,patients,cases,me}[S.tab];$('view').innerHTML=f();bind()}
-function bind(){document.querySelectorAll('[data-act]').forEach(e=>e.onclick=()=>acts[e.dataset.act](e.dataset.v))}
+function bind(){document.querySelectorAll('[data-act]').forEach(e=>e.onclick=()=>acts[e.dataset.act](e.dataset.v));document.querySelectorAll('#view [data-kit]').forEach(e=>e.onclick=()=>kitAct(e.dataset.kit))}
 const rowCase=c=>`<button class="item" data-act="case" data-v="${esc(c.case_id)}"><span class="pill ${c.level}">${lvLabel(c.level)}</span><div class="main"><div class="t num">${esc(c.patient_ref||'-')}</div><div class="s num">${c.vitals.spo2??'-'}% | ${c.vitals.pulse??'-'} bpm | ${c.vitals.temp_c??'-'} C | ${SL.ago(c.captured_at)}</div></div>${stChip(c)}</button>`;
 /* ---------- tabs ---------- */
 function home(){const cs=allCases(),today=cs.filter(c=>new Date(c.captured_at).toDateString()===new Date().toDateString()).length,waiting=cs.filter(c=>c.level==='URGENT'&&!c.acked_at&&!c._queued),q=SL.queue.get().length;
@@ -35,10 +35,38 @@ function home(){const cs=allCases(),today=cs.filter(c=>new Date(c.captured_at).t
  ${ps.map(c=>`<div class="alertbar">${SL.icon('alert',24)}<div style="flex:1"><b class="num">${esc(c.patient_ref||c.case_id)}</b><br><span class="sm">${t('prompt108')}</span></div><a class="btn sm" href="tel:108">${t('call108')}</a></div>`).join('')}
  <div class="kp"><div class="kpi"><b class="num">${today}</b><span>${t('visits_today')}</span></div><div class="kpi ${waiting.length?'alert':''}"><b class="num">${waiting.length}</b><span>${t('urgent_open')}</span></div><div class="kpi"><b class="num">${q}</b><span>${t('pending_sync')}</span></div></div>
  <button class="btn lg block" data-act="visit">${SL.icon('plus')} ${t('start_visit')}</button>
- <div class="card" style="margin-top:12px">${deviceCard()}</div>
+ <div class="card" style="margin-top:12px">${SL.kit.supported()?kitCard(false):deviceCard()}</div>
  <h4 style="margin:18px 2px 8px">${t('recent')}</h4>${cs.slice().sort((a,b)=>b.captured_at.localeCompare(a.captured_at)).slice(0,5).map(rowCase).join('')||`<div class="empty">${SL.icon('list')}<div>${t('no_cases')}</div></div>`}`}
 function deviceCard(){const b=S.ble,on=b.state==='connected';return`<div class="dev"><div style="color:${on?'var(--ok)':'var(--muted)'}">${SL.icon('bt',26)}</div><div style="flex:1"><div class="b">${t('device')}</div><div class="sm muted">${on?esc(b.name)+' | '+t('connected'):t('disconnected')}</div></div>
  <button class="btn sec sm" data-act="ble">${on?t('reconnect'):t('connect')}</button></div>`}
+/* ---------- USB kit (Web Serial) ---------- */
+function kitCard(withButtons){const s=SL.kit.state,r=s==='ready',b=S.kitBusy;
+ const st=r?t('kit_ready')+(SL.kit.info?' | '+esc(SL.kit.info.id):''):s==='connecting'?t('kit_connecting'):s==='lost'?t('kit_lost'):t('disconnected');
+ const btn=(c,l)=>`<button class="btn ${b===c?'':'sec'} sm" data-kit="${c}" ${!r||(b&&b!==c)?'disabled':''}>${b===c?t('measuring'):l}</button>`;
+ return`<div class="dev"><div style="color:${r?'var(--ok)':s==='lost'?'var(--urgent)':'var(--muted)'}">${SL.icon('sync',26)}</div><div style="flex:1"><div class="b">${t('kit')}</div><div class="sm muted">${st}</div></div>
+ ${r?'':`<button class="btn sm" data-kit="connect" ${s==='connecting'?'disabled':''}>${t('kit_connect')}</button>`}</div>
+ ${withButtons&&r?`<div class="kitb">${btn('spo2',t('kit_spo2'))}${btn('temp',t('kit_temp'))}${btn('cough',t('kit_cough'))}${btn('gps',t('kit_loc'))}</div>
+ <div class="row" style="margin-top:8px"><p class="sm sp" id="kitmsg" style="margin:0">${esc(S.kitMsg)}</p>${b?`<button class="btn ghost sm" data-kit="stop">${t('kit_stop')}</button>`:''}</div>`:''}`}
+const kitSay=m=>{S.kitMsg=m;const e=document.getElementById('kitmsg');if(e)e.textContent=m};
+function kitProg(m){
+ if(m.cmd==='spo2')kitSay({place_finger:'Place finger on the sensor and keep still.',no_finger:'No finger detected. Place finger on the sensor.',settling:'Finger found. Hold still...',measuring:`Measuring... SpO2 ${m.spo2??'--'}% | pulse ${m.pulse??'--'} (hold still)`}[m.stage]+(m.t!=null?`  ${m.t} s`:''));
+ else if(m.cmd==='temp')kitSay(m.stage==='place_probe'?'Put the probe in the armpit.':m.temp_c!=null?`Temperature ${m.temp_c.toFixed(1)} C, settling...  ${m.t} s`:'No reading from the probe yet.');
+ else if(m.cmd==='cough')kitSay(m.stage==='baseline'?'Stay quiet... measuring background noise.':`Listening... cough now. Coughs: ${m.events??0}${m.t!=null?'  '+m.t+' / 10 s':''}`)}
+function setLoc(lat,lng,source){if(V)V.loc={lat:+(+lat).toFixed(5),lng:+(+lng).toFixed(5),source}}
+function phoneLoc(note){if(!navigator.geolocation){kitSay(note+' No phone/laptop location either. Location will be left empty.');return}
+ navigator.geolocation.getCurrentPosition(p=>{setLoc(p.coords.latitude,p.coords.longitude,'phone');kitSay(note+' Using phone/laptop location (±'+Math.round(p.coords.accuracy)+' m).');if(V&&V.n===1)step()},()=>kitSay(note+' Location permission was blocked.'),{timeout:8000})}
+function kitDone(m){const v=S.vit||{};
+ if(m.type==='spo2'){if(m.ok){S.vit={...v,spo2:m.spo2,pulse:m.pulse,sq:1};kitSay(`SpO2 ${m.spo2}% and pulse ${m.pulse}/min recorded.`)}else{S.vit={...v,spo2:null,pulse:null};kitSay(m.reason==='no_finger'?'No finger detected. Press Measure SpO2 again.':m.reason==='no_sensor'?'SpO2 sensor not found on the kit.':'Reading was not stable. Keep still and measure again.')}}
+ else if(m.type==='temp'){if(m.ok){S.vit={...v,temp_c:m.temp_c};kitSay(`Temperature ${m.temp_c} C recorded.`)}else kitSay(m.reason==='no_probe'?'Temperature probe not found. Type the temperature by hand.':`Temperature did not settle${m.temp_c!=null?' ('+m.temp_c+' C)':''}. Measure again or type it by hand.`)}
+ else if(m.type==='cough'){S.vit={...v,cough_events:m.events,listen_s:m.listen_s};kitSay(`${m.events} cough event${m.events===1?'':'s'} in ${m.listen_s} s.`)}
+ else if(m.type==='gps'){if(m.fix){setLoc(m.lat,m.lng,'kit');kitSay(`Kit GPS location recorded (${m.sats} satellites).`)}else phoneLoc(`No kit GPS fix (${m.sats||0} satellites).`)}}
+async function kitAct(c){
+ if(c==='connect'){try{await SL.kit.connect()}catch(e){if(e.name!=='NotFoundError')SL.toast(e.message,'err')}return}
+ if(c==='stop'){SL.kit.send('stop').catch(()=>{});return}
+ if(S.kitBusy)return;S.kitBusy=c;S.kitMsg=c==='gps'?'Reading kit GPS...':'Starting...';if(V)step();
+ try{kitDone(await SL.kit.run(c,kitProg))}catch(e){if(!e.stopped)SL.toast(e.message,'err');kitSay(e.stopped?'Stopped.':e.message)}
+ finally{S.kitBusy=null;if(V&&V.n===1)step()}}
+SL.kit.on(m=>{if(m.type!=='_state')return;if(m.state==='lost')S.kitBusy=null;if(V&&V.n===1)step();else if(!V)render()});
 function patients(){const q=(S.q||'').toUpperCase(),list=S.patients.filter(p=>!q||p.patient_ref.includes(q)||(p.village||'').toUpperCase().includes(q));
  return`<div class="row" style="margin-bottom:10px"><h2 class="sp">${t('patients')}</h2><button class="btn sm" data-act="newpt">${SL.icon('plus',16)} ${t('new_patient')}</button></div>
  <input id="q" placeholder="${t('search')}" value="${esc(S.q||'')}" style="margin-bottom:10px"><p class="xs muted" style="margin:0 0 10px">${t('codes_only')}</p>
@@ -60,10 +88,11 @@ function registerSheet(done){let age='adult',sex='f';const sh=SL.sheet(`<div cla
  <label class="field"><span>${t('adult')} / ${t('child')}</span><div class="seg" id="ag"><button data-v="adult" class="on">${t('adult')}</button><button data-v="child">${t('child')}</button></div></label>
  <label class="field"><span>${t('sex')}</span><div class="seg" id="sx"><button data-v="f" class="on">${t('f')}</button><button data-v="m">${t('m')}</button><button data-v="o">${t('o')}</button></div></label>
  <label class="field"><span>${t('village')}</span><input id="vl"></label><label class="field"><span>${t('phone_opt')}</span><input id="ph" inputmode="numeric"></label>
+ <label class="check field"><input type="checkbox" id="wa"><span style="font-weight:400;font-size:14px;margin:0">${t('wa_optin')}</span></label>
  <label class="check field"><input type="checkbox" id="cn"><span style="font-weight:400;font-size:14px;margin:0">${t('consent')}</span></label><button class="btn lg block" id="go" style="margin-top:16px" disabled>${t('register')}</button></div>`);
  const q=s=>sh.el.querySelector(s);q('#x').onclick=sh.close;q('#cn').onchange=e=>q('#go').disabled=!e.target.checked;
  [['#ag',v=>age=v],['#sx',v=>sex=v]].forEach(([s,f])=>q(s).querySelectorAll('button').forEach(b=>b.onclick=()=>{q(s).querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');f(b.dataset.v)}));
- q('#go').onclick=async()=>{q('#go').disabled=true;try{const r=await SL.api('/api/patients',{body:{age_group:age,sex,village:q('#vl').value,phone:q('#ph').value||undefined,consent:true}});
+ q('#go').onclick=async()=>{q('#go').disabled=true;try{const r=await SL.api('/api/patients',{body:{age_group:age,sex,village:q('#vl').value,phone:q('#ph').value||undefined,whatsapp_opt_in:!!q('#ph').value&&q('#wa').checked,consent:true}});
   q('#rb').innerHTML=`<div class="card" style="margin-top:8px"><div class="b">${SL.icon('check',18)} <span class="num">${esc(r.patient.patient_ref)}</span></div>${r.activation_code?`<p class="sm muted" style="margin:10px 0 0">${t('act_hint')}</p><div class="code num">${esc(r.activation_code)}</div>`:''}</div><button class="btn lg block" id="ok" style="margin-top:12px">${t('done')}</button>`;
   q('#ok').onclick=()=>{sh.close();done(r.patient)}}catch(e){SL.toast(e.message,'err');q('#go').disabled=false}}}
 function ptSheet(ref){const p=S.patients.find(x=>x.patient_ref===ref);if(!p)return;const cs=allCases().filter(c=>c.patient_ref===ref).sort((a,b)=>a.captured_at.localeCompare(b.captured_at));let m=0;
@@ -83,39 +112,50 @@ function caseSheet(id){const c=allCases().find(x=>x.case_id===id);if(!c)return;c
  ${c.level==='URGENT'&&!c.acked_at&&c.prompt_108?`<a class="btn red lg block" href="tel:108" style="margin-top:10px">${SL.icon('phone')} ${t('call108')}</a><p class="sm" style="margin:6px 2px">${t('prompt108')}</p>`:c.level==='URGENT'?`<a class="btn sec block" href="tel:108" style="margin-top:10px">${SL.icon('phone')} ${t('call108')}</a>`:''}`);sh.el.querySelector('#x').onclick=sh.close}
 /* ---------- visit flow ---------- */
 function openVisit(pt){V={n:pt?1:0,patient:pt||null,signs:new Set(),manual:false,loc:null,sent:null,result:null};S.vit=null;
- navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>V&&(V.loc={lat:+p.coords.latitude.toFixed(5),lng:+p.coords.longitude.toFixed(5)}),()=>{},{timeout:6000});step()}
+ S.kitMsg='';navigator.geolocation&&navigator.geolocation.getCurrentPosition(p=>{if(V&&!V.loc){setLoc(p.coords.latitude,p.coords.longitude,'phone');if(V.n===1)step()}},()=>{},{timeout:6000});step()}
 function closeVisit(){clearInterval(poll);V=null;$('screen').innerHTML='';load()}
 function frame(body,foot){const L=['s_patient','s_vitals','s_signs','s_result'];return`<div class="screen"><div class="in"><div class="vh"><button class="btn ghost sm" id="bk">${SL.icon('x',20)}</button><h2>${t(L[Math.min(V.n,3)])}</h2><span class="xs muted num">${Math.min(V.n+1,4)}/4</span></div><div class="steps">${L.map((_,i)=>`<i class="${i<=V.n?'on':''}"></i>`).join('')}</div>${body}${foot||''}</div></div>`}
 function step(){const f=[stPatient,stVitals,stSigns,stResult][V.n];$('screen').innerHTML=frame(...f());$('bk').onclick=()=>V.n>0&&V.n<3&&!V.sent?(V.n--,step()):closeVisit();wire()}
 function stPatient(){const q=(V.q||'').toUpperCase(),list=S.patients.filter(p=>!q||p.patient_ref.includes(q));
  return[`<input id="vq" placeholder="${t('search')}" value="${esc(V.q||'')}" style="margin-bottom:10px"><button class="btn sec block" id="np" style="margin-bottom:10px">${SL.icon('plus',18)} ${t('new_patient')}</button>
  ${list.map(p=>{const l=lastOf(p.patient_ref);return`<button class="item" data-pick="${esc(p.patient_ref)}"><span class="avatar">${p.sex==='f'?'F':p.sex==='m'?'M':'P'}</span><div class="main"><div class="t num">${esc(p.patient_ref)}</div><div class="s">${t(p.age_group)}${p.village?' | '+esc(p.village):''}</div></div>${l?`<span class="pill ${l.level}">${lvLabel(l.level)}</span>`:''}</button>`}).join('')||`<div class="empty">${SL.icon('users')}<div>${t('no_patients')}</div></div>`}`]}
-function stVitals(){const v=S.vit,has=v&&(v.spo2!=null||v.pulse!=null||v.temp_c!=null),bad=v&&v.sq===0,on=S.ble.state==='connected';
+function stVitals(){const v=S.vit,has=v&&(v.spo2!=null||v.pulse!=null||v.temp_c!=null||v.cough_events!=null),bad=v&&v.sq===0,on=S.ble.state==='connected',L=V.loc;
  const tile=(k,i,l,val)=>`<div class="tile ${val==null||val===''?'empty':''}">${SL.icon(i,22)}<b class="num">${val==null||val===''?'--':val}</b><span>${l}</span></div>`;
- return[`<p class="sm muted" style="margin:0 0 10px">${esc(V.patient.patient_ref)} | ${t(V.patient.age_group)}</p><div class="card" style="margin-bottom:12px">${deviceCard()}</div>
+ return[`<p class="sm muted" style="margin:0 0 10px">${esc(V.patient.patient_ref)} | ${t(V.patient.age_group)}</p><div class="card" style="margin-bottom:12px">${SL.kit.supported()?kitCard(true):deviceCard()}</div>
  <div class="tiles">${tile('spo2','o2','SpO2 %',v&&v.spo2)}${tile('pulse','pulse',t('pulse'),v&&v.pulse)}${tile('temp','temp',t('temp'),v&&v.temp_c)}</div>
+ <div class="tiles two" style="margin-top:8px">${tile('cough','alert',t('cough')+(v&&v.listen_s?' / '+v.listen_s+' s':''),v&&v.cough_events)}<div class="tile ${L?'':'empty'}">${SL.icon('pin',22)}<b class="num" style="font-size:${L?15:30}px">${L?L.lat.toFixed(4)+'<br>'+L.lng.toFixed(4):'--'}</b><span>${t('location')}: ${L?t(L.source==='kit'?'loc_kit':'loc_phone'):t('loc_none')}</span></div></div>
  <p class="sm" style="margin:12px 2px;color:${bad?'var(--urgent)':'var(--muted)'}">${bad?t('sq_bad'):has?t('sq_ok'):t('waiting')}</p>
  ${S.health.demo?`<div class="row" style="margin-bottom:10px"><button class="btn sec sm sp" data-sim="n">Demo: normal</button><button class="btn sec sm sp" data-sim="u">Demo: unwell</button></div>`:''}
  <button class="btn ghost sm" id="mn">${t('manual')}</button>
  ${V.manual?`<div class="tiles" style="margin-top:8px"><label><span class="xs muted">SpO2 %</span><input id="m1" type="number" inputmode="decimal" value="${v&&v.spo2!=null?v.spo2:''}"></label><label><span class="xs muted">${t('pulse')}</span><input id="m2" type="number" inputmode="decimal" value="${v&&v.pulse!=null?v.pulse:''}"></label><label><span class="xs muted">${t('temp')}</span><input id="m3" type="number" step="0.1" inputmode="decimal" value="${v&&v.temp_c!=null?v.temp_c:''}"></label></div><p class="xs muted">${t('hint')}</p>`:''}`,
  `<button class="btn lg block" id="nx" style="margin-top:16px" ${has||V.manual?'':'disabled'}>${t('next')}</button>`]}
 function stSigns(){return[`<p class="b" style="margin:0 0 10px">${t('signs_q')}</p><div class="signs">${Object.keys(window.SL_DANGER.en).map(k=>`<button class="sg ${V.signs.has(k)?'on':''}" data-sg="${k}">${SL.icon(k)}<span>${esc(sym(k))}</span></button>`).join('')}</div>`,`<button class="btn lg block" id="nx" style="margin-top:16px">${V.signs.size?t('check'):t('none')+', '+t('check')}</button>`]}
-function compute(){const v=S.vit||{},age=V.patient.age_group;V.vitals={spo2:v.spo2??null,pulse:v.pulse??null,temp_c:v.temp_c??null};V.result=SwasthTriage.triage({...V.vitals,danger_signs:[...V.signs],age_group:age});V.n=3}
+function compute(){const v=S.vit||{},age=V.patient.age_group;V.vitals={spo2:v.spo2??null,pulse:v.pulse??null,temp_c:v.temp_c??null,...(v.cough_events!=null?{cough_events:v.cough_events,listen_s:v.listen_s??null}:{})};V.result=SwasthTriage.triage({...V.vitals,danger_signs:[...V.signs],age_group:age});V.n=3}
 function stResult(){const r=V.result,s=V.sent;
  return[`<div class="res ${r.level}"><h2>${lvLabel(r.level)}</h2><div class="sm" style="opacity:.9">${t('why')}</div><ul>${r.reasons.map(x=>`<li>${esc(x)}</li>`).join('')||'<li>-</li>'}</ul></div>
  ${s?`<div class="card" style="margin-top:12px"><div class="track">${['queued','sent','seen','advice'].map((k,i)=>{const o=['queued','sent','seen','advice'].indexOf(s.state)>=i;return`<div class="${o?'on':''}"><i></i>${t('st_'+k)}</div>`}).join('')}</div>${s.advice?`<div style="margin-top:8px;background:var(--ok-bg);border-radius:8px;padding:10px"><b class="sm">${t('advice')}</b><div>${esc(s.advice)}</div></div>`:''}${s.prompt?`<p class="b" style="color:var(--urgent);margin:10px 0 0">${t('prompt108')}</p>`:''}</div>`:''}
  ${r.level==='URGENT'?`<a class="btn red lg block" href="tel:108" style="margin-top:12px">${SL.icon('phone')} ${t('call108')}</a>`:''}`,
- s?`<button class="btn lg block" id="dn" style="margin-top:12px">${t('done')}</button>`:r.level==='RETAKE'?`<button class="btn lg block" id="rt" style="margin-top:12px">${t('retake')}</button>`:`<button class="btn lg block" id="sd" style="margin-top:12px">${t('send')}</button><button class="btn sec block" id="rt" style="margin-top:8px">${t('retake')}</button>`]}
+ s?`${V.patient.phone&&V.patient.whatsapp_opt_in?`<button class="btn green lg block" id="wa" style="margin-top:12px">${t('wa_send')}</button><p class="xs muted" style="margin:6px 2px 0">${t('wa_hint')}</p>`:''}<button class="btn lg block" id="dn" style="margin-top:12px">${t('done')}</button>`:r.level==='RETAKE'?`<button class="btn lg block" id="rt" style="margin-top:12px">${t('retake')}</button>`:`<button class="btn lg block" id="sd" style="margin-top:12px">${t('send')}</button><button class="btn sec block" id="rt" style="margin-top:8px">${t('retake')}</button>`]}
 function wire(){const g=s=>document.querySelector('#screen '+s),on=(s,f)=>{const e=g(s);if(e)e.onclick=f};
  document.querySelectorAll('#screen [data-pick]').forEach(b=>b.onclick=()=>{V.patient=S.patients.find(p=>p.patient_ref===b.dataset.pick);V.n=1;step()});
  const q=g('#vq');if(q)q.oninput=e=>{V.q=e.target.value;const p=e.target.selectionStart;step();const n=g('#vq');n.focus();n.setSelectionRange(p,p)};
  on('#np',()=>registerSheet(async p=>{await load();V.patient=S.patients.find(x=>x.patient_ref===p.patient_ref)||p;V.n=1;step()}));
  on('#mn',()=>{V.manual=!V.manual;step()});document.querySelectorAll('#screen [data-sim]').forEach(b=>b.onclick=()=>{const r=(a,z,d=0)=>+(a+Math.random()*(z-a)).toFixed(d);S.vit=b.dataset.sim==='n'?{spo2:r(96,99),pulse:r(66,88),temp_c:r(36.4,37.2,1),sq:1}:{spo2:r(87,92),pulse:r(108,126),temp_c:r(38.2,39.2,1),sq:1};step()});
  document.querySelectorAll('#screen [data-sg]').forEach(b=>b.onclick=()=>{const k=b.dataset.sg;V.signs.has(k)?V.signs.delete(k):V.signs.add(k);b.classList.toggle('on');g('#nx').textContent=V.signs.size?t('check'):t('none')+', '+t('check')});
- on('#nx',()=>{if(V.n===1){if(V.manual){const n=i=>{const x=g(i).value;return x===''?null:Number(x)};S.vit={spo2:n('#m1'),pulse:n('#m2'),temp_c:n('#m3'),sq:1}}V.n=2;step()}else{compute();step()}});
- on('#rt',()=>{V.n=1;V.sent=null;step()});on('#dn',closeVisit);on('#sd',submit)}
+ on('#nx',()=>{if(V.n===1){if(V.manual){const n=i=>{const x=g(i).value;return x===''?null:Number(x)};S.vit={...(S.vit||{}),spo2:n('#m1'),pulse:n('#m2'),temp_c:n('#m3'),sq:1}}V.n=2;step()}else{compute();step()}});
+ on('#rt',()=>{V.n=1;V.sent=null;step()});on('#dn',closeVisit);on('#sd',submit);on('#wa',sendWhatsApp);document.querySelectorAll('#screen [data-kit]').forEach(e=>e.onclick=()=>kitAct(e.dataset.kit))}
 async function submit(){const id=user.id.slice(0,4)+'-'+Date.now().toString(36),body={case_id:id,patient_ref:V.patient.patient_ref,vitals:V.vitals,symptoms:[...V.signs],age_group:V.patient.age_group,captured_at:new Date().toISOString(),location:V.loc};
  SL.queue.add(body);V.sent={id,state:'queued'};step();const r=await SL.queue.flush();if(r.sent.includes(id)){V.sent.state='sent';track()}else if(!r.auth)SL.toast('Session expired. Sign in again. Your case is saved on this phone.','err');if(V)step()}
+/* WhatsApp visit summary: wa.me link with the text filled in; the ASHA checks it and presses send. No patient name. */
+const PLAIN={ROUTINE:'Routine - the readings look normal today.',MONITOR:'Monitor - some readings need watching. Your ASHA will check again soon.',URGENT:'Urgent - please go to the PHC or hospital now. The PHC doctor has been alerted.',RETAKE:'Retake - a reading was not clear and needs to be taken again.'};
+function sendWhatsApp(){const p=V.patient,v=V.vitals||{},r=V.result,adv=V.sent&&V.sent.advice;if(!p.phone)return;
+ const d=new Date().toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'});
+ const lines=['*SwasthLink visit summary*','Date: '+d,'Patient code: '+p.patient_ref,'',
+  'SpO2: '+(v.spo2!=null?v.spo2+'%':'not measured'),'Pulse: '+(v.pulse!=null?v.pulse+' /min':'not measured'),'Temperature: '+(v.temp_c!=null?v.temp_c+' C':'not measured'),
+  ...(v.cough_events!=null?['Coughs: '+v.cough_events+' in '+(v.listen_s||10)+' s']:[]),'',
+  '*Result:* '+(PLAIN[r.level]||r.level),...(adv?['','*Doctor advice:* '+adv]:[]),'',
+  'If you feel worse: call 108 (ambulance) or 102 (mother and child transport).','- Your ASHA, via SwasthLink'];
+ window.open('https://wa.me/91'+p.phone+'?text='+encodeURIComponent(lines.join('\n')),'_blank','noopener')}
 function track(){clearInterval(poll);const id=V.sent.id;poll=setInterval(async()=>{if(!V||V.sent.id!==id)return clearInterval(poll);try{const c=await SL.api('/api/cases/'+id,{quiet:true});V.sent.state=c.advice?'advice':c.acked_at?'seen':'sent';V.sent.advice=c.advice&&c.advice.text;V.sent.prompt=c.prompt_108&&!c.acked_at;step();if(c.advice)clearInterval(poll)}catch(e){}},6000)}
 /* ---------- boot ---------- */
 addEventListener('online',()=>{net();SL.queue.flush().then(load)});addEventListener('offline',net);

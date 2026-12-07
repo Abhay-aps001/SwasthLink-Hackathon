@@ -103,6 +103,83 @@
     },
     async reconnect() { if (this.dev) await this.attach(); }, disconnect() { if (this.dev && this.dev.gatt.connected) this.dev.gatt.disconnect(); },
   };
+  /* USB kit (Web Serial): Chrome/Edge on a laptop, localhost or HTTPS. The kit sends one JSON object per line.
+     Opening the port resets the ESP32, so connect() waits for its "hello" before commands are allowed.
+     SL.kit.on(fn) gets every message; SL.kit.run(cmd, onProgress) resolves with the command's final message. */
+  const KIT_FINAL = { ping: 'pong', status: 'hello', spo2: 'spo2', temp: 'temp', cough: 'cough', gps: 'gps', reading: 'reading', stop: 'stopped' };
+  const KIT_TIMEOUT = { spo2: 45000, temp: 200000, cough: 30000 };
+  SL.kit = {
+    port: null, writer: null, state: 'idle', info: null, busy: null, fns: new Set(),
+    supported: () => 'serial' in navigator,
+    on(fn) { this.fns.add(fn); return () => this.fns.delete(fn); },
+    emit(m) { this.fns.forEach(f => { try { f(m); } catch (e) { console.error(e); } }); },
+    setState(s, extra) { this.state = s; this.emit({ type: '_state', state: s, ...(extra || {}) }); },
+    async connect(pick = false) {   // pick=true always shows the port picker
+      if (!this.supported()) throw new Error('This browser cannot use USB. Open the app in Chrome or Edge on the laptop.');
+      if (this.state === 'ready' || this.state === 'connecting') return;
+      let port = (await navigator.serial.getPorts())[0];
+      if (!port || pick) port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x10c4 }, { usbVendorId: 0x1a86 }] });
+      this.port = port; this.setState('connecting');
+      try { await port.open({ baudRate: 115200 }); }
+      catch (e) { this.setState('idle'); throw new Error('Could not open the kit port. Close Thonny and any other SwasthLink tab using the kit, then try again.'); }
+      this.writer = port.writable.getWriter();
+      this.readLoop();
+      const hello = await this.waitFor(m => m.type === 'hello', 8000).catch(() => null) || await this.run('status').catch(() => null);
+      if (!hello) { await this.disconnect(); throw new Error('The kit did not answer. Unplug and replug the USB cable, then press Connect kit again.'); }
+      this.info = hello; this.setState('ready', { info: hello });
+    },
+    async readLoop() {
+      const dec = new TextDecoder(); let buf = '';
+      try {
+        while (this.port && this.port.readable) {
+          const reader = this.port.readable.getReader(); this.reader = reader;
+          try {
+            for (;;) {
+              const { value, done } = await reader.read(); if (done) break;
+              buf += dec.decode(value, { stream: true });
+              let i; while ((i = buf.indexOf('\n')) >= 0) {
+                const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue;
+                this.emit({ type: '_raw', line });
+                if (line[0] !== '{') continue;            // boot text, tracebacks: ignore
+                let m; try { m = JSON.parse(line); } catch (e) { continue; }
+                this.emit(m);
+              }
+              if (buf.length > 4096) buf = '';
+            }
+          } finally { reader.releaseLock(); }
+        }
+      } catch (e) { /* cable pulled */ }
+      if (this.state !== 'idle') { this.busy = null; this.setState('lost'); }
+    },
+    waitFor(test, ms) {
+      return new Promise((res, rej) => {
+        const off = this.on(m => { if (m.type === '_state' && m.state === 'lost') { off(); clearTimeout(t); rej(new Error('The kit was disconnected.')); } else if (test(m)) { off(); clearTimeout(t); res(m); } });
+        const t = setTimeout(() => { off(); rej(new Error('The kit did not reply in time.')); }, ms);
+      });
+    },
+    async send(cmd) { if (!this.writer) throw new Error('Kit not connected'); await this.writer.write(new TextEncoder().encode(cmd + '\n')); this.emit({ type: '_sent', cmd }); },
+    async run(cmd, onProgress) {
+      if (this.busy && cmd !== 'stop') throw new Error('The kit is busy with ' + this.busy + '. Wait for it to finish.');
+      const final = KIT_FINAL[cmd]; if (!final) throw new Error('Unknown kit command ' + cmd);
+      const off = onProgress ? this.on(m => { if (m.type === 'progress' && m.cmd === cmd) onProgress(m); }) : null;
+      if (cmd !== 'stop') this.busy = cmd;
+      try {
+        const p = this.waitFor(m => m.type === final || ((m.type === 'error' || m.type === 'stopped') && m.cmd === cmd), KIT_TIMEOUT[cmd] || 6000);
+        await this.send(cmd);
+        const m = await p; if (m.type === 'error') throw new Error(m.msg || 'kit error');
+        if (m.type === 'stopped' && cmd !== 'stop') throw Object.assign(new Error('Stopped.'), { stopped: true });
+        return m;
+      } finally { if (cmd !== 'stop') this.busy = null; off && off(); }
+    },
+    async disconnect() {
+      const port = this.port; this.port = null; this.setState('idle');
+      try { this.reader && (await this.reader.cancel()); } catch (e) { /* already closed */ }
+      try { this.writer && this.writer.releaseLock(); } catch (e) { /* ignore */ }
+      this.writer = null; this.reader = null;
+      try { port && (await port.close()); } catch (e) { /* ignore */ }
+    },
+  };
+  if ('serial' in navigator) navigator.serial.addEventListener('disconnect', e => { if (SL.kit.port === e.target) { SL.kit.disconnect(); SL.kit.setState('lost'); } });
   /* offline queue: cases are saved on the phone and sent when the network returns; case_id makes retries safe */
   SL.queue = {
     get: () => { try { return JSON.parse(LS.sl_queue || '[]'); } catch (e) { return []; } }, set: q => { LS.sl_queue = JSON.stringify(q); },

@@ -1,0 +1,74 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SwasthLink | Kit console</title><link rel="icon" href="logo.svg"><meta name="theme-color" content="#1E3A8A">
+<link rel="stylesheet" href="css/app.css">
+<style>
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 40px}
+.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}.top img{width:34px;height:34px}
+.st{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;padding:6px 12px;border-radius:99px;background:var(--line2);color:var(--ink2)}
+.st i{width:10px;height:10px;border-radius:50%;background:#9AA6B8}.st.ready{background:var(--ok-bg);color:var(--ok)}.st.ready i{background:var(--ok)}
+.st.connecting i{background:var(--monitor);animation:bl 1s infinite}.st.lost{background:var(--urgent-bg);color:var(--urgent)}.st.lost i{background:var(--urgent)}
+@keyframes bl{50%{opacity:.2}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
+.big{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--sh);padding:18px;display:flex;flex-direction:column;gap:10px;min-height:230px}
+.big h3{display:flex;align-items:center;gap:8px;color:var(--ink2)}
+.val{font:600 64px/1 var(--head);font-variant-numeric:tabular-nums;color:var(--ink)}.val small{font-size:20px;color:var(--muted);margin-left:4px}
+.val.dim{color:#B8C2D2}.sub{font-size:14px;color:var(--ink2);min-height:40px}.big .btn{margin-top:auto}
+.bar{height:12px;border-radius:6px;background:var(--line2);overflow:hidden}.bar b{display:block;height:100%;width:0;background:var(--sky);transition:width .2s}
+.bar b.hot{background:var(--urgent)}
+.log{background:#0F1B2D;color:#C9D6EA;border-radius:12px;padding:12px;height:220px;overflow:auto;font:12.5px/1.5 ui-monospace,Consolas,monospace;margin-top:14px;white-space:pre-wrap;word-break:break-all}
+.log .tx{color:#7DD3FC}.log .er{color:#FCA5A5}.log .ok{color:#86EFAC}
+.ok-t{color:var(--ok)}.bad-t{color:var(--urgent)}
+</style></head><body>
+<div class="wrap">
+ <div class="top"><img src="logo.svg" alt=""><div><h1>Kit console</h1><div class="sm muted">SwasthLink kit over USB. All sensors live.</div></div><span class="sp"></span>
+  <span class="st" id="st"><i></i><span id="stt">Not connected</span></span>
+  <button class="btn" id="cn">Connect kit</button><button class="btn sec" id="stop" disabled>Stop</button></div>
+ <p class="sm muted hide" id="nosup" style="color:var(--urgent)">This browser cannot use USB. Open this page in Chrome or Edge on the laptop (http://localhost:8080/kit.html).</p>
+ <div class="grid">
+  <div class="big"><h3 id="i1"></h3><div class="val dim" id="spo2">--<small>%</small></div><div class="sub" id="spo2s">Place a finger on the sensor, then press Measure SpO2.</div><button class="btn lg" data-cmd="spo2" disabled>Measure SpO2</button></div>
+  <div class="big"><h3 id="i2"></h3><div class="val dim" id="pulse">--<small>bpm</small></div><div class="sub" id="pulses">Measured together with SpO2.</div></div>
+  <div class="big"><h3 id="i3"></h3><div class="val dim" id="temp">--<small>C</small></div><div class="sub" id="temps">Probe in the armpit. Takes 45 s to 3 min to settle.</div><button class="btn lg" data-cmd="temp" disabled>Measure temp</button></div>
+  <div class="big"><h3 id="i4"></h3><div class="val dim" id="cough">--<small>coughs</small></div><div class="bar"><b id="lvl"></b></div><div class="sub" id="coughs">2 s quiet, then 10 s listening.</div><button class="btn lg" data-cmd="cough" disabled>Cough check</button></div>
+  <div class="big"><h3 id="i5"></h3><div class="val dim" id="gps" style="font-size:30px;line-height:1.25">No fix</div><div class="sub" id="gpss">GPS needs a view of the sky. The phone/laptop location is used if there is no fix.</div><button class="btn lg" data-cmd="gps" disabled>Get location</button></div>
+ </div>
+ <div class="row" style="margin-top:18px"><h4 class="sp">Raw messages from the kit</h4><button class="btn ghost sm" id="clr">Clear</button></div>
+ <div class="log" id="log"></div>
+</div>
+<script src="js/core.js"></script>
+<script>
+const $=id=>document.getElementById(id),esc=SL.esc,kit=SL.kit;
+$('i1').innerHTML=SL.icon('o2')+' SpO2';$('i2').innerHTML=SL.icon('pulse')+' Pulse';$('i3').innerHTML=SL.icon('temp')+' Temperature';$('i4').innerHTML=SL.icon('alert')+' Cough events';$('i5').innerHTML=SL.icon('pin')+' Location';
+const set=(id,v,unit,ok)=>{const e=$(id);e.classList.toggle('dim',v==null);e.innerHTML=(v==null?'--':esc(v))+(unit?`<small>${unit}</small>`:'')};
+const sub=(id,html,cls)=>{const e=$(id);e.innerHTML=html;e.className='sub'+(cls?' '+cls:'')};
+function log(text,cls){const l=$('log'),d=document.createElement('div');if(cls)d.className=cls;d.textContent=new Date().toLocaleTimeString('en-IN',{hour12:false})+'  '+text;l.appendChild(d);while(l.childNodes.length>400)l.firstChild.remove();l.scrollTop=l.scrollHeight}
+const STATES={idle:'Not connected',connecting:'Connecting... (kit restarts, ~4 s)',ready:'Kit connected',lost:'Kit disconnected'};
+function ui(){const s=kit.state,r=s==='ready';$('st').className='st '+s;$('stt').textContent=STATES[s]+(r&&kit.info?' | '+kit.info.id:'');
+ $('cn').textContent=r?'Disconnect':'Connect kit';$('cn').disabled=s==='connecting';
+ document.querySelectorAll('[data-cmd]').forEach(b=>b.disabled=!r||!!kit.busy);$('stop').disabled=!r||!kit.busy}
+kit.on(m=>{if(m.type==='_raw')log(m.line,m.line[0]==='{'?'':'er');else if(m.type==='_sent')log('> '+m.cmd,'tx');else if(m.type==='_state'){ui();if(m.state==='lost')SL.toast('Kit disconnected. Check the USB cable.','err')}});
+async function cmd(c){
+ const btn=document.querySelector(`[data-cmd="${c}"]`),label=btn.textContent;btn.textContent='Measuring...';
+ const p=kit.run(c,onProg);ui();
+ try{const m=await p;done(m)}catch(e){SL.toast(e.message,'err')}finally{btn.textContent=label;ui()}}
+function onProg(m){
+ if(m.cmd==='spo2'){const T={place_finger:'Place finger on the sensor and keep still.',no_finger:'No finger detected. Place finger on the sensor.',settling:'Finger found. Hold still...',measuring:'Measuring... hold still.'};
+  sub('spo2s',`${T[m.stage]||m.stage} <span class="muted num">${m.t!=null?m.t+' s':''}</span>`);if(m.stage==='measuring'){set('spo2',m.spo2,'%');set('pulse',m.pulse,'bpm');sub('pulses','Live, not final yet.')}}
+ else if(m.cmd==='temp'){if(m.temp_c!=null)set('temp',m.temp_c.toFixed(1),'C');sub('temps',m.stage==='place_probe'?'Put the probe in the armpit.':m.stage==='no_reading'?'No reading from the probe.':`Settling... <span class="num">${m.t} s</span>${m.rise_30s!=null?` | rise last 30 s: <span class="num">${m.rise_30s} C</span>`:''}`)}
+ else if(m.cmd==='cough'){if(m.stage==='baseline'){sub('coughs','Stay quiet... measuring background noise.');set('cough',null,'coughs')}
+  else{if(m.events!=null)set('cough',m.events,'coughs');if(m.level!=null){const w=Math.min(100,m.level/7*100);$('lvl').style.width=w+'%';$('lvl').className=m.level>3.5?'hot':''}
+   sub('coughs',m.t!=null?`Listening... cough now. <span class="num">${m.t} / 10 s</span>`:'Listening... cough now.')}}}
+function done(m){
+ if(m.type==='spo2'){if(m.ok){set('spo2',m.spo2,'%');set('pulse',m.pulse,'bpm');sub('spo2s','Stable reading. Remove finger.','ok-t');sub('pulses','Stable reading.','ok-t')}else{set('spo2',null,'%');set('pulse',null,'bpm');sub('spo2s',m.reason==='no_finger'?'No finger detected. Try again.':m.reason==='no_sensor'?'SpO2 sensor not found.':'Reading was not stable. Keep still and retake.','bad-t')}}
+ else if(m.type==='temp'){if(m.temp_c!=null)set('temp',m.temp_c.toFixed(1),'C');sub('temps',m.ok?'Settled.':m.reason==='no_probe'?'Probe not found. Check the wire.':'Did not settle. Retake or type it in.',m.ok?'ok-t':'bad-t')}
+ else if(m.type==='cough'){set('cough',m.events,'coughs');$('lvl').style.width='0';sub('coughs',`${m.events} cough event${m.events===1?'':'s'} in ${m.listen_s} s.`,'ok-t')}
+ else if(m.type==='gps'){if(m.fix){$('gps').classList.remove('dim');$('gps').innerHTML=`<span class="num">${m.lat.toFixed(5)}<br>${m.lng.toFixed(5)}</span>`;sub('gpss',`Kit GPS fix, ${m.sats} satellites. <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=${m.lat},${m.lng}">Open map</a>`,'ok-t')}else phoneLoc(m.sats)}}
+function phoneLoc(sats){sub('gpss',`No kit GPS fix (${sats||0} satellites). Trying laptop location...`);
+ if(!navigator.geolocation)return sub('gpss','No GPS fix and no laptop location.','bad-t');
+ navigator.geolocation.getCurrentPosition(p=>{const la=p.coords.latitude,ln=p.coords.longitude;$('gps').classList.remove('dim');$('gps').innerHTML=`<span class="num">${la.toFixed(5)}<br>${ln.toFixed(5)}</span>`;sub('gpss',`Laptop location (kit had no fix), ±${Math.round(p.coords.accuracy)} m. <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=${la},${ln}">Open map</a>`)},()=>sub('gpss','No GPS fix and laptop location was blocked.','bad-t'),{timeout:8000})}
+$('cn').onclick=async()=>{if(kit.state==='ready'){await kit.disconnect();ui();return}try{await kit.connect();SL.toast('Kit connected','ok');log(JSON.stringify(kit.info),'ok')}catch(e){if(e.name!=='NotFoundError')SL.toast(e.message,'err');ui()}};
+$('stop').onclick=()=>kit.send('stop').catch(()=>{});
+$('clr').onclick=()=>$('log').innerHTML='';
+document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>cmd(b.dataset.cmd));
+if(!kit.supported()){$('nosup').classList.remove('hide');$('cn').disabled=true}
+ui();
+</script></body></html>

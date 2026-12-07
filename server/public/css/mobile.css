@@ -24,3 +24,6 @@ body{background:#DDE3EC}.shell{max-width:480px;margin:0 auto;min-height:100vh;ba
 .code{font:600 30px var(--head);letter-spacing:.18em;text-align:center;background:#fff;border:2px dashed #9DB0D8;border-radius:12px;padding:14px;margin:10px 0}
 .tt{display:flex;gap:6px;margin:8px 0}.tt button{flex:1;border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px;font-size:12.5px;font-weight:600;color:var(--ink2);cursor:pointer}.tt button.on{background:var(--brand);color:#fff;border-color:var(--brand)}
 .dev{display:flex;align-items:center;gap:10px}
+/* USB kit buttons + 2-up tiles (8 Dec demo) */
+.kitb{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.kitb .btn{min-height:44px;font-size:14px}
+.tiles.two{grid-template-columns:repeat(2,1fr)}
