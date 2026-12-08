@@ -10,7 +10,7 @@ print("SwasthLink kit starting in 3 s - press Ctrl+C now to get the REPL")
 time.sleep(3)
 
 DEV_ID = "SL01"
-FW = "usb-demo-4"
+FW = "usb-demo-5"
 
 # ---------------- tuning knobs (change here, re-upload main.py) ----------------
 I2C_FREQ = 100000          # 400000 is faster, but this breadboard had I2C errors before: keep 100 kHz
@@ -259,10 +259,15 @@ def cmd_temp():
         send({"type": "progress", "cmd": "temp", "stage": "settling", "t": t, "left": left, "temp_c": v,
               "rise_15s": round(rise, 2) if rise is not None else None})
         screen(["Temperature", "{:.1f} C".format(v), "", "Settling.. {} s".format(left)])
-        if el >= min_ms and rise is not None and rise < TEMP_RISE_C and v >= TEMP_MIN_C:
-            last.update(temp_c=round(v, 1))
-            send({"type": "temp", "ok": True, "temp_c": round(v, 1), "settled": True, "estimated": False, "t": t})
-            screen(["Temperature", "{:.1f} C".format(v), "", "Settled"])
+        if el >= min_ms and rise is not None and rise < TEMP_RISE_C:   # not rising any more
+            if v >= TEMP_MIN_C:
+                last.update(temp_c=round(v, 1))
+                send({"type": "temp", "ok": True, "temp_c": round(v, 1), "settled": True, "estimated": False, "t": t})
+                screen(["Temperature", "{:.1f} C".format(v), "", "Settled"])
+            else:   # steady below 34 C = probe not in the armpit; fail now. (Below 34 but still rising = just placed: keep waiting.)
+                last.update(temp_c=None)
+                send({"type": "temp", "ok": False, "temp_c": round(v, 1), "settled": False, "reason": "too_low", "t": t})
+                screen(["Temp below 34 C", "{:.1f} C".format(v), "Probe in armpit?", "Retake"])
             return
     # Time limit reached and still rising (or never settled): estimate the final value.
     if not hist:
