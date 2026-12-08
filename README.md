@@ -181,7 +181,7 @@ The server **re-runs triage** on every case, so a modified client cannot downgra
 | SH1106 1.3" OLED (128×64) | Prompts and results | I2C address `0x3C` |
 | DS18B20 waterproof probe | Body temperature (armpit) | 1-Wire; add a 4.7 kΩ pull-up for the final build |
 | INMP441 | I2S microphone for cough counting | **3.3 V only**; L/R pin tied to GND |
-| NEO-6M (u-blox) | GPS | 9600 baud; a cold fix can take minutes and needs sky view |
+| NEO-6M (u-blox, GY-GPS6MV2 board) | GPS | 9600 baud; powered from VIN (5 V); a cold fix can take minutes and needs sky view |
 
 ### Pin map
 | ESP32 pin | Connects to | Bus |
@@ -194,7 +194,8 @@ The server **re-runs triage** on every case, so a modified client cannot downgra
 | GPIO 16 (RX2) | NEO-6M TX | UART2 |
 | GPIO 17 (TX2) | NEO-6M RX | UART2 |
 | GPIO 4 | DS18B20 DATA (yellow) | 1-Wire |
-| 3V3 | VCC of all modules (GPS may use VIN if 3V3 is crowded) | power |
+| 3V3 | VCC of all modules except the GPS | power (3.3 V) |
+| VIN | NEO-6M VCC (GPS only) | power (5 V from USB) |
 | GND | GND of all modules | ground |
 
 ### Wiring table
@@ -204,12 +205,14 @@ The server **re-runs triage** on every case, so a modified client cannot downgra
 | SH1106 OLED | 3V3 | GND | SDA → GPIO21, SCL → GPIO22 |
 | DS18B20 (red / green / yellow) | red → 3V3 | green → GND | yellow → GPIO4 (+ 4.7 kΩ to 3V3) |
 | INMP441 | 3V3 (never 5 V) | GND | SCK → GPIO26, WS → GPIO25, SD → GPIO33, L/R → GND |
-| NEO-6M | 3V3 or VIN | GND | TX → GPIO16, RX → GPIO17 |
+| NEO-6M | **VIN** (5 V) | GND | TX → GPIO16, RX → GPIO17 |
 
 **Bench tips:**
 - Always unplug USB before moving wires.
 - I2C errors (`ENODEV`, timeouts) on a breadboard usually mean a strained row or a loose jumper, so check continuity first.
 - A loose GPS wire can cause a reboot loop.
+
+**GPS power:** the NEO-6M is powered from **VIN (5 V)**. On 3V3 it fell into a reboot loop (repeated `$GPTXT` start-up messages); on VIN it is stable and gets a fix outdoors. The GY-GPS6MV2 board has its own 3.3 V regulator, so its TX line stays at 3.3 V logic and is safe for the ESP32's GPIO16. **Only the GPS goes on VIN**; every other module stays on 3V3 (the INMP441 must never get 5 V).
 
 `hardware/pinout.md`, `hardware/BOM.csv` and `firmware/swasthlink_device/` describe the **original Arduino design** (MLX90614 + SIM800L). They are kept for reference. The current kit is the MicroPython one above.
 
@@ -221,8 +224,8 @@ The server **re-runs triage** on every case, so a modified client cannot downgra
 Requirements: **Node.js 22** and Git. Use Chrome or Edge on a laptop (Web Serial needs Chrome/Edge and `localhost` or HTTPS).
 
 ```powershell
-git clone https://github.com/Abhay-aps001/Swasthlink-Helios.git
-cd Swasthlink-Helios/server
+git clone https://github.com/Abhay-aps001/SwasthLink-Hackathon.git
+cd SwasthLink-Hackathon/server
 npm install
 Copy-Item .env.example .env        # macOS/Linux: cp .env.example .env
 ```
