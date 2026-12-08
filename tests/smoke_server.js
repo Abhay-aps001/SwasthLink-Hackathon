@@ -1,7 +1,13 @@
 // End-to-end check of accounts, roles, privacy scoping, escalation and idempotency (file database in a temp folder).
 const os = require('os'), fs = require('fs'), path = require('path'), { spawn } = require('child_process');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-'));
-Object.assign(process.env, { ESC_SCALE: '0.01', ESC_STEPS: '0,30,60', PORT: '8099', DATA_DIR: dir, ADMIN_PHONE: '9000000001', ADMIN_PASSWORD: 'Admin@1234', JWT_SECRET: 'test-secret', LEGACY_KEYS: 'on' });
+// Fake Twilio Messages API on :8097: records each request; numbers ending in 99 get Twilio's "outside 24 h window" error.
+const http = require('http'), tw = [];
+http.createServer((rq, rs) => { let d = ''; rq.on('data', x => (d += x)); rq.on('end', () => { const f = Object.fromEntries(new URLSearchParams(d)); tw.push({ url: rq.url, auth: rq.headers.authorization, ...f });
+  if (/99$/.test(f.To)) { rs.writeHead(400, { 'content-type': 'application/json' }); rs.end(JSON.stringify({ code: 63016, message: 'Failed to send freeform message to ' + f.To })); }
+  else { rs.writeHead(201, { 'content-type': 'application/json' }); rs.end(JSON.stringify({ sid: 'SM' + tw.length, status: 'queued' })); } }); }).listen(8097);
+Object.assign(process.env, { ESC_SCALE: '0.01', ESC_STEPS: '0,30,60', PORT: '8099', DATA_DIR: dir, ADMIN_PHONE: '9000000001', ADMIN_PASSWORD: 'Admin@1234', JWT_SECRET: 'test-secret', LEGACY_KEYS: 'on',
+  TWILIO_ACCOUNT_SID: 'ACtest', TWILIO_AUTH_TOKEN: 'tok-test', TWILIO_WHATSAPP_FROM: 'whatsapp:+14155238886', TWILIO_API_BASE: 'http://127.0.0.1:8097' });
 const srv = spawn('node', ['server.js'], { cwd: __dirname + '/../server', env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
 const base = 'http://localhost:8099', sleep = ms => new Promise(r => setTimeout(r, ms)), KEY = { 'x-api-key': 'doctor-demo' };
 const call = async (m, p, b, tok, extra) => { const r = await fetch(base + p, { method: m, headers: { 'content-type': 'application/json', ...(tok ? { authorization: 'Bearer ' + tok } : {}), ...(extra || {}) }, body: b ? JSON.stringify(b) : undefined }); return { s: r.status, j: await r.json().catch(() => ({})) }; };
@@ -82,6 +88,23 @@ const waitReady = async (ms = 15000, every = 200) => {
   ok((await call('GET', '/api/cases', null, d1.token)).j.find(c => c.case_id === idA).worker_name === 'Asha One', 'doctor sees the ASHA name on a case');
   ok((await call('GET', '/api/audit', null, adm.token)).j.length > 5 && (await call('GET', '/api/audit', null, d1.token)).s === 403, 'audit log is admin-only');
   ok((await call('GET', '/api/users?status=all', null, adm.token)).j.length === 3, 'admin lists all staff accounts');
+  // ---- automatic WhatsApp (fake Twilio)
+  const wp = (await call('POST', '/api/patients', { age_group: 'adult', phone: '9333333302', whatsapp_opt_in: true, consent: true }, as.token)).j.patient.patient_ref;
+  const np = (await call('POST', '/api/patients', { age_group: 'adult', phone: '9333333303', consent: true }, as.token)).j.patient.patient_ref;
+  const fp = (await call('POST', '/api/patients', { age_group: 'adult', phone: '9333333399', whatsapp_opt_in: true, consent: true }, as.token)).j.patient.patient_ref;
+  const idW = 'W-' + T, idN = 'N-' + T, idF = 'F-' + T, n0 = tw.length;
+  await call('POST', '/api/cases', { case_id: idW, patient_ref: wp, vitals: { spo2: 97, pulse: 76, temp_c: 36.8, cough_events: 2, listen_s: 10 }, whatsapp_send_now: true }, as.token);
+  await call('POST', '/api/cases', { case_id: idN, patient_ref: np, vitals: { spo2: 97, pulse: 76, temp_c: 36.8 }, whatsapp_send_now: true }, as.token);
+  await sleep(400); const m1 = tw[n0];
+  ok(tw.length === n0 + 1 && m1.To === 'whatsapp:+919333333302' && m1.From === 'whatsapp:+14155238886' && m1.url === '/2010-04-01/Accounts/ACtest/Messages.json' && m1.auth === 'Basic ' + Buffer.from('ACtest:tok-test').toString('base64'), '"send now" posts one WhatsApp to Twilio, only for the opted-in patient');
+  ok(m1.Body.includes(wp) && m1.Body.includes('SpO2: 97%') && m1.Body.includes('Coughs: 2') && m1.Body.includes('108') && !/9333333302/.test(m1.Body), 'summary has code, vitals, coughs, 108/102 and no phone number');
+  ok((await call('GET', `/api/cases/${idW}`, null, as.token)).j.whatsapp_status.state === 'sent', 'case stores whatsapp_status = sent and whatsapp_sent_at');
+  await call('POST', `/api/cases/${idW}/advice`, { text: 'Drink fluids, review in 2 days' }, d1.token); await sleep(400);
+  const m2 = tw[tw.length - 1], cw = (await call('GET', `/api/cases/${idW}`, null, as.token)).j;
+  ok(m2.Body.includes('*Doctor advice:* Drink fluids, review in 2 days') && cw.whatsapp_status.kind === 'advice' && !!cw.whatsapp_sent_at, 'doctor advice is sent automatically with the advice text');
+  await call('POST', '/api/cases', { case_id: idF, patient_ref: fp, vitals: { spo2: 97, pulse: 76, temp_c: 36.8 }, whatsapp_send_now: true }, as.token); await sleep(400);
+  const cf = (await call('GET', `/api/cases/${idF}`, null, d1.token)).j;
+  ok(cf.whatsapp_status.state === 'failed' && /63016/.test(cf.whatsapp_status.reason) && !/9333333399/.test(JSON.stringify(cf)), 'Twilio failure is stored with a reason, and the doctor view never contains the phone number');
   // ---- brute force
   let last = 0; for (let i = 0; i < 6; i++) last = (await call('POST', '/api/auth/login', { phone: '9222222201', password: 'wrong' + i })).s; ok(last === 429, 'repeated wrong passwords get rate-limited');
   srv.kill(); await sleep(300); console.log(bad ? bad + ' FAILED' : 'server smoke test: ALL PASSED'); process.exit(bad ? 1 : 0);

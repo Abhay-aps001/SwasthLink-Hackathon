@@ -10,7 +10,7 @@ print("SwasthLink kit starting in 3 s - press Ctrl+C now to get the REPL")
 time.sleep(3)
 
 DEV_ID = "SL01"
-FW = "usb-demo-3"
+FW = "usb-demo-4"
 
 # ---------------- tuning knobs (change here, re-upload main.py) ----------------
 I2C_FREQ = 100000          # 400000 is faster, but this breadboard had I2C errors before: keep 100 kHz
@@ -30,7 +30,7 @@ TEMP_GAP_S = 10            # at the limit: extrapolate from 3 readings this far 
 TEMP_EST_MAX_UP = 2.0      # the estimate may add at most this much to the last reading
 TEMP_EST_LO = 30.0         # estimate must be within this range ...
 TEMP_EST_HI = 42.0         # ... or the last reading is used instead
-TEMP_MIN_C = 30.0          # below this the probe is not on skin
+TEMP_MIN_C = 34.0          # below this the probe is not placed right (armpit): ask for a retake, never send the value
 
 COUGH_BASELINE_MS = 2000   # quiet baseline before listening
 COUGH_LISTEN_S = 10
@@ -280,7 +280,7 @@ def cmd_temp():
     if est < TEMP_MIN_C:         # probe not on skin
         last.update(temp_c=None)
         send({"type": "temp", "ok": False, "temp_c": round(t3, 1), "settled": False, "reason": "too_low"})
-        screen(["Temp too low", "{:.1f} C".format(t3), "Probe in armpit?", "Retake or type"])
+        screen(["Temp below 34 C", "{:.1f} C".format(t3), "Probe in armpit?", "Retake"])
         return
     last.update(temp_c=round(est, 1))
     send({"type": "temp", "ok": True, "temp_c": round(est, 1), "settled": False, "estimated": True,

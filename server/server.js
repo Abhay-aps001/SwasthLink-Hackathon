@@ -5,6 +5,7 @@ const express = require('express'), path = require('path'), crypto = require('cr
 const { triage, DANGER } = require('./public/triage.js');
 const { open } = require('./db.js');
 const A = require('./auth.js');
+const Summary = require('./public/summary.js'), { twilio } = require('./whatsapp.js');
 const WHO = ['PHC doctor + ANM', 'Medical officer', 'ASHA worker (prompt: call 108)'];
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 
@@ -14,6 +15,7 @@ async function createApp(db, env = process.env) {
   const LEGACY = env.LEGACY_KEYS === 'on',   // demo keys are a backdoor: off unless explicitly turned on (local dev/tests only)
   KEYS = { worker: env.WORKER_KEY || 'worker-demo', doctor: env.DOCTOR_KEY || 'doctor-demo' };
   const SECRET = A.secret(env.JWT_SECRET);
+  const WA = twilio(env);   // null when Twilio is not configured: automatic WhatsApp is skipped silently
   const loginLim = A.limiter(5, 15 * 60 * 1000), actLim = A.limiter(5, 15 * 60 * 1000);
   const timers = {}, clients = new Set(), now = () => new Date().toISOString();
   const audit = (p, action, target) => db.insert('audit', { at: now(), by: (p && p.id) || null, role: (p && p.role) || null, action, target: target || null }).catch(() => {});
@@ -177,6 +179,15 @@ async function createApp(db, env = process.env) {
     const lat = num(l.lat, -90, 90), lng = num(l.lng, -180, 180); if (lat == null || lng == null) return null;
     return { lat, lng, source: ['kit', 'phone', 'manual'].includes(l.source) ? l.source : 'phone' };
   }
+  // Automatic WhatsApp summary (opted-in patients with a phone only). Runs after the response; result stored on the case.
+  async function autoWhatsApp(c, kind) {
+    if (!WA || !c.patient_ref) return;
+    const pt = await db.get('patients', c.patient_ref); if (!pt || !pt.phone || !pt.whatsapp_opt_in) return;
+    const r = await WA(pt.phone, Summary.text(c)), at = now();
+    const u = await db.update('cases', c.id, { whatsapp_status: { state: r.state, reason: r.reason || null, kind, at }, ...(r.state === 'sent' ? { whatsapp_sent_at: at } : {}) });
+    console.log(`whatsapp (${kind}) ${c.case_id}: ${r.state}${r.reason ? ' - ' + r.reason : ''}`); emit('case', u);
+  }
+  const later = (c, kind) => autoWhatsApp(c, kind).catch(e => console.log('whatsapp error', e.message));
   app.post('/api/cases', need('asha', 'doctor'), wrap(async (req, res) => {
     const p = req.p; if (p.role === 'doctor' && !p.legacy) return res.status(403).json({ error: 'doctors do not submit cases' });
     const b = req.body || {}, v = cleanVitals(b.vitals), loc = cleanLoc(b.location);
@@ -190,6 +201,7 @@ async function createApp(db, env = process.env) {
     const t = triage({ spo2: v.spo2, pulse: v.pulse, temp_c: v.temp_c, danger_signs: b.symptoms || [], age_group: b.age_group || 'adult' });
     const c = await db.insert('cases', { id: b.case_id, case_id: b.case_id, patient_ref: b.patient_ref || null, worker_id: worker, phc_id: phc, vitals: v, symptoms: b.symptoms || [], age_group: b.age_group || 'adult', location: loc, captured_at: b.captured_at || now(), received_at: now(), triage: t, level: t.level, acked_at: null, acked_by: null, advice: null, ambulance: null, escalation_stage: null, prompt_108: false });
     emit('case', c); if (c.level === 'URGENT') startEscalation(c); res.status(201).json(c);
+    if (b.whatsapp_send_now === true) later(c, 'visit');
   }));
   app.get('/api/cases', need(), wrap(async (req, res) => {
     const p = req.p; let list = await db.find('cases', scope(p));
@@ -212,6 +224,7 @@ async function createApp(db, env = process.env) {
     if (field === 'ambulance') patch.ambulance = { by, at };
     if (!c.acked_at) patch = { ...patch, acked_at: at, acked_by: by };
     const u = Object.keys(patch).length ? await db.update('cases', c.id, patch) : c; stopEscalation(c.id); await audit(req.p, 'case.' + field, c.id); emit('case', u); res.json(u);
+    if (field === 'advice' && u.advice && u.advice.text) later(u, 'advice');
   });
   app.post('/api/cases/:id/ack', need('doctor', 'admin'), act('ack'));
   app.post('/api/cases/:id/advice', need('doctor', 'admin'), act('advice'));
