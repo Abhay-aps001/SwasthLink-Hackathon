@@ -59,6 +59,14 @@ Everything below was done on 7-8 Dec. The goal: link the real kit and the softwa
 
 **Tested on real hardware (7-8 Dec):** all five sensors work live in the Kit console: SpO2/pulse, temperature, cough, and GPS (fix outdoors).
 
+**Tested on 8 Dec:**
+- New ASHA registration -> doctor approval -> ASHA sign-in
+- Patient registration with WhatsApp opt-in
+- Full visit with the real kit over USB: SpO2/pulse, temperature, cough count, location (laptop fallback indoors)
+- Case reached the doctor dashboard live; doctor advice shown in the ASHA app
+- Temperature: 60 s limit, early "probe not placed" below 34 C
+- Automatic WhatsApp via Twilio: integrated, sandbox setup in progress (not yet confirmed end to end)
+
 ---
 
 ## Prior work
@@ -265,6 +273,22 @@ Other optional settings (in `.env`): `MONGODB_URI` (use MongoDB instead of the J
    ```
 
 **Only one program can use the kit's COM port at a time.** Close Thonny before using `kit_serial.py` or the web app, and use only one browser tab with the kit at a time.
+
+### 3. Automatic WhatsApp (optional, Twilio sandbox)
+
+Without these keys nothing is sent automatically. The ASHA app still has the one-tap **Send summary on WhatsApp** button, which opens WhatsApp with the summary filled in.
+
+1. Create a Twilio account and open the WhatsApp Sandbox (Console -> Messaging -> Try it out -> Send a WhatsApp message). On a trial account, also verify the recipient's number if Twilio asks for it.
+2. The recipient (the patient's phone) sends the sandbox's `join <code>` message to the sandbox number from WhatsApp.
+3. Add the keys to `server/.env` (never commit it; see `server/.env.example`):
+   ```
+   TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+   TWILIO_AUTH_TOKEN=your-auth-token
+   TWILIO_WHATSAPP_FROM=whatsapp:+14155238886
+   ```
+4. Restart the server.
+
+The server then sends the summary when the doctor sends advice, and at case creation if the ASHA ticks "send now", only for patients who opted in. Each case shows whether it was sent, or why not. Note the 24 h window: the sandbox can only send free text if the recipient messaged the sandbox number in the last 24 hours. Otherwise the case shows error 63016, and the recipient should send any message first.
 
 ---
 
