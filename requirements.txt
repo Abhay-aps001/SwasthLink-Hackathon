@@ -1,4 +1,1 @@
-numpy
-numpy-stl
-matplotlib
-cadquery
+pyserial   # tools/kit_serial.py (talk to the kit over USB)

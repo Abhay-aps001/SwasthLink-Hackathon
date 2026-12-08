@@ -55,7 +55,7 @@ Everything below was done on 7-8 Dec. The goal: link the real kit and the softwa
 
 **Docs and repo**
 - This README.
-- Import of the prior prototype into a clean hackathon repo.
+- Import of the prior prototype into a clean hackathon repo; removed the unused CAD files (enclosure models stay in the original repo).
 
 **Tested on real hardware (7-8 Dec):** all five sensors work live in the Kit console: SpO2/pulse, temperature, cough, and GPS (fix outdoors).
 
@@ -310,7 +310,7 @@ triage/triage.py           Reference triage in Python
 tests/                     Server smoke test + cross-language triage vectors
 tools/kit_serial.py        Talk to the kit from the command line
 docs/                      Triage rules, accounts, privacy, known limits, validation protocol
-hardware/, cad/            Original BOM/pinout and 3D-printable enclosure (CadQuery)
+hardware/                  Original BOM/pinout (Arduino design, reference)
 ```
 
 ---
