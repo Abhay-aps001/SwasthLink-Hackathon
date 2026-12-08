@@ -1,0 +1,20 @@
+{
+  "name": "swasthlink-server",
+  "version": "0.2.0",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "seed": "node --env-file-if-exists=.env scripts/seed.js",
+    "test": "node ../tests/smoke_server.js",
+    "seed:demo": "node --env-file-if-exists=.env scripts/seed.js --demo"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "optionalDependencies": {
+    "mongodb": "^6.8.0"
+  }
+}
