@@ -37,7 +37,7 @@ Everything below was done on 7-8 Dec. The goal: link the real kit and the softwa
 - New `main.py`:
   - Takes commands over USB (`ping`, `spo2`, `temp`, `cough`, `gps`, `reading`, `stop`) and answers each with one JSON line. The OLED shows every step.
   - **SpO2:** found and fixed lost sensor samples, because the driver's 4-sample queue dropped about half the data and pulse read 125-158 BPM. Readings are only sent once stable: the last 5 readings within ±5 BPM and ±2 %. Pulse now matches a manual count.
-  - **Temperature:** finishes when the rise is under 0.1 °C over 30 s, after at least 45 s, with a 180 s cap.
+  - **Temperature:** answers within 60 s. It is *settled* when the rise is under 0.1 °C over the last 15 s (after at least 20 s). If it is still rising at 60 s, the final value is *estimated* by 3-point exponential extrapolation (readings 10 s apart) and labelled "estimated (still rising)"; the estimate is used only if it is at most 2 °C above the last reading and within 30-42 °C, otherwise the last reading is used.
   - **Cough count:** an event starts above 3.5× the room-noise level and ends after 250 ms below 1.5×. Bursts shorter than 60 ms are ignored, and a 700 ms pause is needed before the next event. This fixed overcounting (9 events for 3 coughs).
   - All thresholds are named constants at the top of `main.py`.
 - `tools/kit_serial.py`: command-line tool to test the kit over USB.
@@ -91,7 +91,7 @@ This leads to two failures:
 
 ### The kit (ESP32 + MicroPython)
 - **SpO2 and pulse** (MAX30102): discards the first ~5 s, then reports only when 5 readings in a row agree (±5 bpm, ±2 %). Otherwise it asks for a retake instead of guessing.
-- **Body temperature** (DS18B20 waterproof contact probe, used in the armpit): waits until the reading has truly settled (less than 0.1 °C rise over 30 s), capped at 3 minutes.
+- **Body temperature** (DS18B20 waterproof contact probe, used in the armpit): settled when it rises less than 0.1 °C over 15 s; otherwise, at 60 s, an extrapolated estimate that the app labels "estimated (still rising)".
 - **Cough counting** (INMP441 I2S microphone): measures a 2 s quiet baseline, then counts cough events for 10 s, with hysteresis so one cough is not counted twice.
 - **Location** (NEO-6M GPS): kit fix when there is sky view. Otherwise the app uses the phone's or laptop's location and records which source was used.
 - **OLED prompts** (SH1106 1.3"): "Place finger", "Put probe in the armpit", live values and results, so the ASHA can follow along on the kit itself.
@@ -278,7 +278,7 @@ Other optional settings (in `.env`): `MONGODB_URI` (use MongoDB instead of the J
 ### ASHA visit
 1. Sign in as an ASHA at `/login.html`. Register a **New patient** (adult/child, sex, village, optional mobile number). Tick consent, and tick the WhatsApp opt-in only if the patient agrees.
 2. **Start a visit** → choose the patient.
-3. **Vitals:** press **Connect kit**, then **Measure SpO2** (finger on the sensor, keep still), **Measure temp** (probe in the armpit, 45 s to 3 min), **Cough check** (quiet for 2 s, then 10 s listening) and **Get location**. Any reading can be typed by hand instead.
+3. **Vitals:** press **Connect kit**, then **Measure SpO2** (finger on the sensor, keep still), **Measure temp** (probe in the armpit, 20 to 60 s), **Cough check** (quiet for 2 s, then 10 s listening) and **Get location**. Any reading can be typed by hand instead.
 4. **Danger signs:** tap any that apply → **Check**.
 5. **Result:** URGENT / MONITOR / ROUTINE / RETAKE with reasons → **Send**. If offline, the case waits on the device and is sent automatically later.
 6. **Send summary on WhatsApp** (only for opted-in patients) opens WhatsApp Web or the app with the summary filled in. Review it and press send.
@@ -348,7 +348,7 @@ The triage suite needs Python 3, Node and g++ (on Windows, run it from Git Bash)
 **Limits (please read):**
 - SwasthLink is a **screening aid**. It does not diagnose, and its triage rules have not been clinically validated or certified. When in doubt, call the doctor or 108.
 - The MAX30102 is a wellness-grade sensor. Motion, cold fingers, ambient light and skin tone affect SpO2. The kit refuses unstable readings, but accuracy must be checked against a certified oximeter ([`docs/validation_protocol.md`](docs/validation_protocol.md)).
-- Armpit temperature reads lower than core temperature and needs time to settle.
+- Armpit temperature reads lower than core temperature and needs time to settle. The 60 s estimate is a prediction; with the probe's 0.0625 °C steps it can be off by a few tenths of a degree.
 - Cough counting detects loud sound bursts. It does not tell a cough from other noises, and it does not analyse the cough.
 - The GPS needs open sky; indoors the phone's location is used.
 - Hindi and Kannada strings need review by native speakers, ideally ASHAs.

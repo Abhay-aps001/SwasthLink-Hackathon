@@ -10,7 +10,7 @@ print("SwasthLink kit starting in 3 s - press Ctrl+C now to get the REPL")
 time.sleep(3)
 
 DEV_ID = "SL01"
-FW = "usb-demo-2"
+FW = "usb-demo-3"
 
 # ---------------- tuning knobs (change here, re-upload main.py) ----------------
 I2C_FREQ = 100000          # 400000 is faster, but this breadboard had I2C errors before: keep 100 kHz
@@ -22,10 +22,14 @@ SPO2_PULSE_TOL = 5         # ... all within +-5 bpm of their mean
 SPO2_SPO2_TOL = 2          # ... and +-2 % SpO2
 SPO2_UI_MS = 1000          # OLED + progress at most once per second (slow redraws used to drop samples)
 
-TEMP_TIMEOUT_MS = 180000   # cap
-TEMP_MIN_MS = 45000        # never call it settled before this
-TEMP_WINDOW_MS = 30000     # settled = rose less than TEMP_RISE_C over this window
+TEMP_MAX_S = 60            # hard limit: always answer by this time
+TEMP_MIN_S = 20            # never call it settled before this
+TEMP_WINDOW_S = 15         # settled = rose less than TEMP_RISE_C over the last 15 s
 TEMP_RISE_C = 0.1
+TEMP_GAP_S = 10            # at the limit: extrapolate from 3 readings this far apart (T1, T2, T3)
+TEMP_EST_MAX_UP = 2.0      # the estimate may add at most this much to the last reading
+TEMP_EST_LO = 30.0         # estimate must be within this range ...
+TEMP_EST_HI = 42.0         # ... or the last reading is used instead
 TEMP_MIN_C = 30.0          # below this the probe is not on skin
 
 COUGH_BASELINE_MS = 2000   # quiet baseline before listening
@@ -212,6 +216,17 @@ def cmd_spo2():
             pass
 
 
+def temp_estimate(t1, t2, t3):
+    """Final temperature from 3 readings TEMP_GAP_S apart while still rising (exponential approach).
+    Tf = (T1*T3 - T2^2) / (T1 + T3 - 2*T2). Returns (value, extrapolated?)."""
+    d = t1 + t3 - 2 * t2
+    if abs(d) > 1e-3:
+        tf = (t1 * t3 - t2 * t2) / d
+        if t3 <= tf <= t3 + TEMP_EST_MAX_UP and TEMP_EST_LO <= tf <= TEMP_EST_HI:
+            return tf, True
+    return t3, False
+
+
 def cmd_temp():
     if not probe or not probe.present():
         if probe:
@@ -221,9 +236,11 @@ def cmd_temp():
             screen(["Temp probe", "not found"])
             return
     screen(["Put probe in", "the armpit", "", "Wait..."])
-    send({"type": "progress", "cmd": "temp", "stage": "place_probe"})
+    send({"type": "progress", "cmd": "temp", "stage": "place_probe", "left": TEMP_MAX_S})
+    max_ms, min_ms, win_ms, gap_ms = TEMP_MAX_S * 1000, TEMP_MIN_S * 1000, TEMP_WINDOW_S * 1000, TEMP_GAP_S * 1000
+    keep_ms = max(win_ms, 2 * gap_ms) + 3000
     t0, hist = ms(), []      # hist = [(ms since start, temp)]
-    while since(t0) < TEMP_TIMEOUT_MS:
+    while since(t0) < max_ms:
         if stop_requested("temp"):
             return
         gps_tick()
@@ -231,25 +248,44 @@ def cmd_temp():
         gps_tick()
         el = since(t0)
         t = el // 1000
+        left = max(0, TEMP_MAX_S - t)
         if v is None:
-            send({"type": "progress", "cmd": "temp", "stage": "no_reading", "t": t})
+            send({"type": "progress", "cmd": "temp", "stage": "no_reading", "t": t, "left": left})
             continue
         hist.append((el, v))
-        hist = [h for h in hist if el - h[0] <= TEMP_WINDOW_MS + 2000]
-        old = [h for h in hist if el - h[0] >= TEMP_WINDOW_MS]
+        hist = [h for h in hist if el - h[0] <= keep_ms]
+        old = [h for h in hist if el - h[0] >= win_ms]
         rise = (v - old[-1][1]) if old else None
-        send({"type": "progress", "cmd": "temp", "stage": "settling", "t": t, "temp_c": v,
-              "rise_30s": round(rise, 2) if rise is not None else None})
-        screen(["Temperature", "{:.1f} C".format(v), "", "Settling... {} s".format(t)])
-        if el >= TEMP_MIN_MS and rise is not None and rise < TEMP_RISE_C and v >= TEMP_MIN_C:
+        send({"type": "progress", "cmd": "temp", "stage": "settling", "t": t, "left": left, "temp_c": v,
+              "rise_15s": round(rise, 2) if rise is not None else None})
+        screen(["Temperature", "{:.1f} C".format(v), "", "Settling.. {} s".format(left)])
+        if el >= min_ms and rise is not None and rise < TEMP_RISE_C and v >= TEMP_MIN_C:
             last.update(temp_c=round(v, 1))
-            send({"type": "temp", "ok": True, "temp_c": round(v, 1), "settled": True, "t": t})
-            screen(["Temperature", "{:.1f} C".format(v), "", "Done"])
+            send({"type": "temp", "ok": True, "temp_c": round(v, 1), "settled": True, "estimated": False, "t": t})
+            screen(["Temperature", "{:.1f} C".format(v), "", "Settled"])
             return
-    v = hist[-1][1] if hist else None
-    last.update(temp_c=None)
-    send({"type": "temp", "ok": False, "temp_c": round(v, 1) if v is not None else None, "settled": False, "reason": "not_settled"})
-    screen(["Temp did not", "settle.", "", "Retake or type"])
+    # Time limit reached and still rising (or never settled): estimate the final value.
+    if not hist:
+        last.update(temp_c=None)
+        send({"type": "temp", "ok": False, "temp_c": None, "settled": False, "reason": "no_reading"})
+        screen(["Temp probe", "no reading", "", "Retake or type"])
+        return
+    el3, t3 = hist[-1]
+    near = lambda target: min(hist, key=lambda h: abs(h[0] - target))
+    h2, h1 = near(el3 - gap_ms), near(el3 - 2 * gap_ms)
+    if abs(h2[0] - (el3 - gap_ms)) <= 2000 and abs(h1[0] - (el3 - 2 * gap_ms)) <= 2000:
+        est, extrap = temp_estimate(h1[1], h2[1], t3)
+    else:
+        est, extrap = t3, False
+    if est < TEMP_MIN_C:         # probe not on skin
+        last.update(temp_c=None)
+        send({"type": "temp", "ok": False, "temp_c": round(t3, 1), "settled": False, "reason": "too_low"})
+        screen(["Temp too low", "{:.1f} C".format(t3), "Probe in armpit?", "Retake or type"])
+        return
+    last.update(temp_c=round(est, 1))
+    send({"type": "temp", "ok": True, "temp_c": round(est, 1), "settled": False, "estimated": True,
+          "extrapolated": extrap, "last_c": round(t3, 2), "t": el3 // 1000})
+    screen(["Temperature", "{:.1f} C".format(est), "estimated", "(still rising)"])
 
 
 def cmd_cough():

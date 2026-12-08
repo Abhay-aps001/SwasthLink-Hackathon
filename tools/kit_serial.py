@@ -9,7 +9,7 @@ import serial
 
 FINAL = {"ping": "pong", "status": "hello", "gps": "gps", "spo2": "spo2", "temp": "temp",
          "cough": "cough", "reading": "reading", "stop": "stopped"}
-TIMEOUT = {"spo2": 40, "temp": 130, "cough": 25}
+TIMEOUT = {"spo2": 40, "temp": 90, "cough": 25}
 
 
 def main():

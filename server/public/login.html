@@ -66,6 +66,14 @@ $('l_go').onclick=busy($('l_go'),async()=>{const r=await api('/api/auth/login',{
 $('r_go').onclick=busy($('r_go'),async()=>{const r=await api('/api/auth/register',{role:$('r_role').value,name:$('r_name').value,phone:$('r_ph').value,phc_id:$('r_phc').value,reg_no:$('r_reg').value,password:$('r_pw').value});say('r_m',r.ok?r.j.message:r.j.error,r.ok)});
 $('a_go').onclick=busy($('a_go'),async()=>{const r=await api('/api/auth/patient/activate',{patient_ref:$('a_ref').value.trim(),phone:$('a_ph').value,code:$('a_code').value,password:$('a_pw').value});r.ok?done(r.j):say('a_m',r.j.error||'Could not activate')});
 for(const id of['l_pw','r_pw','a_pw'])$(id).addEventListener('keydown',e=>{if(e.key==='Enter')$(id[0]+'_go').click()});
-fetch('/api/phcs').then(r=>r.json()).then(l=>{$('r_phc').innerHTML=l.map(p=>`<option value="${SL.esc(p.id)}">${SL.esc(p.name)} (${SL.esc(p.id)})</option>`).join('')}).catch(()=>{});
+// PHC list for registration. If the server can't be reached (e.g. the page came from the offline cache), say so and retry, instead of leaving the list blank.
+const loadPhcs=async()=>{
+  try{const r=await fetch('/api/phcs');if(!r.ok)throw new Error('HTTP '+r.status);const l=await r.json();
+    if(!l.length){$('r_phc').innerHTML='<option value="">No PHC set up yet (ask the admin)</option>';$('r_go').disabled=true;return}
+    $('r_phc').innerHTML=l.map(p=>`<option value="${SL.esc(p.id)}">${SL.esc(p.name)} (${SL.esc(p.id)})</option>`).join('');$('r_go').disabled=false;
+    if($('r_m').dataset.phc){$('r_m').className='msg';$('r_m').textContent='';delete $('r_m').dataset.phc}}
+  catch(e){$('r_phc').innerHTML='<option value="">Server not reachable, retrying...</option>';$('r_go').disabled=true;
+    say('r_m','Cannot reach the SwasthLink server to load PHCs. Check that it is running; retrying every 3 s.');$('r_m').dataset.phc=1;setTimeout(loadPhcs,3000)}};
+loadPhcs();
 (async()=>{if(!SL.token())return;try{const r=await fetch('/api/me',{headers:{authorization:'Bearer '+SL.token()}});if(r.ok){const u=await r.json();location.replace(SL.HOME[u.role])}else localStorage.clear()}catch(e){}})();
 </script></body></html>

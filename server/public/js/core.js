@@ -107,7 +107,7 @@
      Opening the port resets the ESP32, so connect() waits for its "hello" before commands are allowed.
      SL.kit.on(fn) gets every message; SL.kit.run(cmd, onProgress) resolves with the command's final message. */
   const KIT_FINAL = { ping: 'pong', status: 'hello', spo2: 'spo2', temp: 'temp', cough: 'cough', gps: 'gps', reading: 'reading', stop: 'stopped' };
-  const KIT_TIMEOUT = { spo2: 45000, temp: 200000, cough: 30000 };
+  const KIT_TIMEOUT = { spo2: 45000, temp: 90000, cough: 30000 };
   SL.kit = {
     port: null, writer: null, state: 'idle', info: null, busy: null, fns: new Set(),
     supported: () => 'serial' in navigator,
