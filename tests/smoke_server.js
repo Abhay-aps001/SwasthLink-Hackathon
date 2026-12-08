@@ -5,8 +5,21 @@ Object.assign(process.env, { ESC_SCALE: '0.01', ESC_STEPS: '0,30,60', PORT: '809
 const srv = spawn('node', ['server.js'], { cwd: __dirname + '/../server', env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
 const base = 'http://localhost:8099', sleep = ms => new Promise(r => setTimeout(r, ms)), KEY = { 'x-api-key': 'doctor-demo' };
 const call = async (m, p, b, tok, extra) => { const r = await fetch(base + p, { method: m, headers: { 'content-type': 'application/json', ...(tok ? { authorization: 'Bearer ' + tok } : {}), ...(extra || {}) }, body: b ? JSON.stringify(b) : undefined }); return { s: r.status, j: await r.json().catch(() => ({})) }; };
+let exited = null; srv.on('exit', c => { exited = c; });
+// Wait until the server answers /api/health (every 200 ms, up to 15 s) instead of a fixed sleep.
+const waitReady = async (ms = 15000, every = 200) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (exited !== null) throw new Error('server exited early (code ' + exited + ')');
+    try { const r = await fetch(base + '/api/health'); if (r.ok) return Date.now() - t0; } catch (_) { /* not listening yet */ }
+    await sleep(every);
+  }
+  throw new Error('server did not answer /api/health within ' + ms / 1000 + ' s');
+};
 (async () => {
-  await sleep(1500); let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) bad++; };
+  try { console.log('server ready after ' + (await waitReady()) + ' ms'); }
+  catch (e) { console.error('FAIL ' + e.message); srv.kill(); process.exit(1); }
+  let bad = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) bad++; };
   const T = Date.now(), id1 = 'T-' + T, id2 = id1 + 'b', id3 = id1 + 'c';
   // ---- legacy demo keys still work (device + old pages)
   const c1 = (await call('POST', '/api/cases', { case_id: id1, vitals: { spo2: 89, pulse: 124, temp_c: 38.9 }, symptoms: ['breathless'], location: { lat: 13.0, lng: 76.1 } }, null, KEY)).j;
