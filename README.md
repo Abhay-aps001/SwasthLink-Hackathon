@@ -9,17 +9,68 @@ Vishwakarma Awards 2026-27 · Health Tech (Emergency Response & Remote Monitorin
 ---
 
 ## Contents
-1. [Problem](#the-problem)
-2. [Features](#key-features)
-3. [How it works](#how-it-works)
-4. [Technology stack](#technology-stack)
-5. [Hardware](#hardware)
-6. [Setup and installation](#setup-and-installation)
-7. [Usage](#usage)
-8. [Project structure](#project-structure)
-9. [Testing](#testing)
-10. [Roadmap and limits](#roadmap-and-limits)
-11. [Credits](#credits)
+1. [What was built during the hackathon](#what-was-built-during-the-hackathon-7-8-dec-2026)
+2. [Prior work](#prior-work)
+3. [Problem](#the-problem)
+4. [Features](#key-features)
+5. [How it works](#how-it-works)
+6. [Technology stack](#technology-stack)
+7. [Hardware](#hardware)
+8. [Setup and installation](#setup-and-installation)
+9. [Usage](#usage)
+10. [Project structure](#project-structure)
+11. [Testing](#testing)
+12. [Roadmap and limits](#roadmap-and-limits)
+13. [Credits](#credits)
+
+---
+
+## What was built during the hackathon (7-8 Dec 2026)
+
+Everything below was done on 7-8 Dec. The goal: link the real kit and the software live on one laptop.
+
+**Kit firmware (MicroPython, `firmware/micropython/`)**
+- Brought the sensor drivers from our 5 Dec bench test into the repo, then reworked them:
+  - GPS reader with its own line buffer and a larger UART buffer, so sentences are no longer cut off. It also reports satellite count.
+  - Microphone settle time, with FFT made optional.
+  - OLED helper for multi-line prompts.
+- New `main.py`:
+  - Takes commands over USB (`ping`, `spo2`, `temp`, `cough`, `gps`, `reading`, `stop`) and answers each with one JSON line. The OLED shows every step.
+  - **SpO2:** found and fixed lost sensor samples, because the driver's 4-sample queue dropped about half the data and pulse read 125-158 BPM. Readings are only sent once stable: the last 5 readings within ±5 BPM and ±2 %. Pulse now matches a manual count.
+  - **Temperature:** finishes when the rise is under 0.1 °C over 30 s, after at least 45 s, with a 180 s cap.
+  - **Cough count:** an event starts above 3.5× the room-noise level and ends after 250 ms below 1.5×. Bursts shorter than 60 ms are ignored, and a 700 ms pause is needed before the next event. This fixed overcounting (9 events for 3 coughs).
+  - All thresholds are named constants at the top of `main.py`.
+- `tools/kit_serial.py`: command-line tool to test the kit over USB.
+
+**App and server**
+- USB kit link in the browser (Web Serial) in `js/core.js`.
+- New **Kit console** (`/kit.html`) with live tiles for SpO2, pulse, temp, cough and location, plus a raw log.
+- ASHA visit flow:
+  - Buttons: Connect kit, Measure SpO2, Measure temp, Cough check, Get location.
+  - Cough and location tiles. The location records its source: kit GPS, phone or typed in.
+- WhatsApp opt-in at patient registration.
+- **Send summary on WhatsApp** opens a pre-filled `wa.me` message: date, patient code, vitals, plain-language result, advice, 108/102. It never includes the patient's name.
+- The server stores and checks the new fields: cough count, listen time, location source, opt-in. Values outside the allowed ranges are dropped.
+- The doctor dashboard shows temperature, cough count and a map link with the location source.
+
+**Docs and repo**
+- This README.
+- Import of the prior prototype into a clean hackathon repo.
+
+**Tested on real hardware (7-8 Dec):** all five sensors work live in the Kit console: SpO2/pulse, temperature, cough, and GPS (fix outdoors).
+
+---
+
+## Prior work
+
+The first commit of this repository imports the prototype as it stood on 3 Dec 2026:
+
+- **Original platform:** server, web app, triage rules, tests, docs and the first Arduino firmware, built 20 Oct - 1 Dec 2026 by **Ananya K N**. Full history: **[github.com/ananya-kn/Swasth-Link](https://github.com/ananya-kn/Swasth-Link)**.
+- **Security fixes by Abhay (3 Dec):**
+  - LF line endings and portable tests.
+  - `npm audit fix`.
+  - Demo backdoor keys off by default.
+  - The server refuses to start without a real `JWT_SECRET`.
 
 ---
 
@@ -306,7 +357,7 @@ Status: a working, secure **prototype / pilot**, not a certified medical device.
 
 ## Credits
 
-- **Original platform:** server, web app, triage rules, tests, docs, CAD and the first Arduino firmware by **[Ananyakn-tech](https://github.com/Ananyakn-tech)**, in the original SwasthLink repository.
+- **Original platform:** server, web app, triage rules, tests, docs, CAD and the first Arduino firmware by **Ananya K N**, in the original repository: [github.com/ananya-kn/Swasth-Link](https://github.com/ananya-kn/Swasth-Link).
 - **Team SwasthLink:** MicroPython kit firmware, sensor bring-up, USB kit integration, Kit console, WhatsApp summary and security hardening by **[Abhay-aps001](https://github.com/Abhay-aps001)** and the team.
 - Triage scoring adapted from the Royal College of Physicians' **NEWS2**, with conservative rules for children.
 - Parts of the code were written with AI assistance (Claude), then reviewed, tested and extended by the team on real hardware.
